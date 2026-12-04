@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:provider/provider.dart';
 import 'package:purchases_flutter/purchases_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +11,10 @@ import '../core/constants/app_constants.dart';
 import '../main.dart';
 import '../models/chart_analysis.dart';
 import '../models/price_alert.dart';
+import '../providers/ads_provider.dart';
+import '../services/alerts_background.dart';
 import '../services/alerts_service.dart';
+import '../services/analytics_service.dart';
 import '../services/binance_service.dart';
 import '../services/credits_service.dart';
 import '../services/history_repository.dart';
@@ -46,6 +51,7 @@ class ThemeProvider extends ChangeNotifier {
 
   Future<void> toggle() async {
     _isDark = !_isDark;
+    AnalyticsService.instance.themeChanged(_isDark);
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kDarkModeKey, _isDark);
@@ -114,14 +120,20 @@ class AnalysisProvider extends ChangeNotifier {
   }) async {
     _state = const AnalysisLoading();
     notifyListeners();
+    final analytics = AnalyticsService.instance;
+    final source = analytics.currentImageSource;
+    final sw = Stopwatch()..start();
 
     // Gate up front so we never hit the network with no credits to pay for it.
     final canAnalyze = await canAnalyzeFn();
     if (!canAnalyze) {
+      analytics.analysisNoCredits(isPro: AdsProvider.isUserPro);
+      analytics.outOfCredits('analysis');
       _state = const AnalysisNoCredits();
       notifyListeners();
       return;
     }
+    analytics.analysisStarted(source);
 
     try {
       // Credit is NOT deducted yet — only a successful API response below
@@ -131,6 +143,8 @@ class AnalysisProvider extends ChangeNotifier {
       // API call succeeded — now, and only now, charge the credit.
       final consumeResult = await consumeFn();
       if (consumeResult == CreditConsumeResult.noCredits) {
+        analytics.analysisFailed(
+            reason: 'no_credits_race', durationMs: sw.elapsedMilliseconds);
         // Extremely unlikely race (credits ran out between the gate check
         // and now — e.g. the user fired off two analyses back-to-back and
         // both passed canAnalyzeFn() before either consumed). Don't show a
@@ -143,16 +157,40 @@ class AnalysisProvider extends ChangeNotifier {
         return;
       }
 
-      result.chartImagePath = imageFile.path;
+      // Copy into app storage so the history thumbnail survives cache
+      // clean-ups of the picker's temporary file.
+      result.chartImagePath =
+          await HistoryRepository.instance.persistImage(imageFile, result.id);
       await HistoryRepository.instance.add(result);
       onAnalysisComplete?.call();
+      analytics.analysisSuccess(
+        assetType: result.assetType,
+        sentiment: result.sentiment,
+        creditSource: consumeResult.name,
+        durationMs: sw.elapsedMilliseconds,
+        invalidImage: result.isInvalidImage,
+      );
       _state = AnalysisSuccess(result);
     } catch (e) {
-      print("Error = ${e}");
+      debugPrint("Error = ${e}");
+      analytics.analysisFailed(
+          reason: _failureReason(e), durationMs: sw.elapsedMilliseconds);
       // No consumeFn() call on this path — failed analyses are free.
       _state = AnalysisError(OpenAiService.friendlyError(e));
     }
     notifyListeners();
+  }
+
+  static String _failureReason(Object e) {
+    if (e is DioException) {
+      final code = e.response?.statusCode;
+      if (code != null) return 'http_$code';
+      return 'network_${e.type.name}';
+    }
+    if (e is FormatException) return 'parse_error';
+    if (e is AnalysisServiceUnavailable) return 'service_unavailable';
+    if (e is SocketException) return 'offline';
+    return e.runtimeType.toString();
   }
 
   void reset() {
@@ -188,11 +226,13 @@ class HistoryProvider extends ChangeNotifier {
   }
 
   Future<void> clearAll() async {
+    AnalyticsService.instance.historyCleared();
     await HistoryRepository.instance.clearAll();
     await load();
   }
 
   Future<void> delete(String id) async {
+    AnalyticsService.instance.historyItemDelete();
     await HistoryRepository.instance.delete(id);
     _items = _items.where((a) => a.id != id).toList();
     notifyListeners();
@@ -270,6 +310,7 @@ class LiveChartProvider extends ChangeNotifier {
   }
 
   void selectPair(String pair) {
+    AnalyticsService.instance.pairSelected(pair);
     _selectedPair = pair;
     _addRecent(pair);
     notifyListeners();
@@ -277,6 +318,7 @@ class LiveChartProvider extends ChangeNotifier {
   }
 
   void selectInterval(String interval) {
+    AnalyticsService.instance.timeframeSelected(interval);
     _selectedInterval = interval;
     notifyListeners();
     fetchData();
@@ -288,6 +330,8 @@ class LiveChartProvider extends ChangeNotifier {
   }
 
   Future<void> toggleFavorite(String pair) async {
+    AnalyticsService.instance
+        .favoriteToggled(pair, !_favoritePairs.contains(pair));
     if (_favoritePairs.contains(pair)) {
       _favoritePairs = _favoritePairs.where((p) => p != pair).toList();
     } else {
@@ -354,6 +398,20 @@ class SubscriptionProvider extends ChangeNotifier {
   bool _iapPurchasing = false;
 
   bool get isPro => _isPro;
+  bool? _lastTierLogged;
+
+  /// Every Pro-status change flows through notifyListeners(), so keeping the
+  /// ad gate in sync here guarantees Pro users never see any ad type.
+  @override
+  void notifyListeners() {
+    AdsProvider.setUserIsPro(_isPro);
+    if (_lastTierLogged != _isPro) {
+      _lastTierLogged = _isPro;
+      AnalyticsService.instance.setUserTier(_isPro);
+    }
+    super.notifyListeners();
+  }
+
   int get subscriptionCredits => _subscriptionCredits;
   int get freeRemaining => _freeRemaining;
   bool get isLoading => _isLoading;
@@ -464,7 +522,7 @@ class SubscriptionProvider extends ChangeNotifier {
     _iapProducts = await SubscriptionService.instance.fetchIapProducts(
       AppConstants.iapPacks.map((p) => p.productId).toList(),
     );
-    print('MyLog IAP products fetched (${_iapProducts.length}/'
+    debugPrint('MyLog IAP products fetched (${_iapProducts.length}/'
         '${AppConstants.iapPacks.length}): '
         '${_iapProducts.map((p) => '${p.identifier} @ ${p.priceString}').toList()}');
     final missing = AppConstants.iapPacks
@@ -472,7 +530,7 @@ class SubscriptionProvider extends ChangeNotifier {
         .map((pk) => pk.productId)
         .toList();
     if (missing.isNotEmpty) {
-      print('MyLog IAP products NOT returned by store: $missing');
+      debugPrint('MyLog IAP products NOT returned by store: $missing');
     }
     _iapLoaded = true;
     _iapLoading = false;
@@ -502,6 +560,8 @@ class SubscriptionProvider extends ChangeNotifier {
     }
     _iapPurchasing = true;
     notifyListeners();
+    final analytics = AnalyticsService.instance;
+    analytics.purchaseStarted('credit_pack', pack.productId);
     try {
       final result = await SubscriptionService.instance.purchaseIapProduct(product);
       final granted = await CreditsService.instance.grantIapCredits(
@@ -509,7 +569,11 @@ class SubscriptionProvider extends ChangeNotifier {
         transactionId: result.storeTransaction.transactionIdentifier,
       );
       _iapCredits = await CreditsService.instance.getIapCredits();
+      analytics.purchaseSuccess('credit_pack', pack.productId);
       return granted ? pack.credits : 0;
+    } catch (e) {
+      _logPurchaseError('credit_pack', pack.productId, e);
+      rethrow;
     } finally {
       _iapPurchasing = false;
       notifyListeners();
@@ -523,13 +587,15 @@ class SubscriptionProvider extends ChangeNotifier {
   Future<void> purchasePackage(Package package) async {
     _isLoading = true;
     notifyListeners();
+    final productId = package.storeProduct.identifier;
+    AnalyticsService.instance.purchaseStarted('subscription', productId);
     try {
       final info = await SubscriptionService.instance.purchase(package);
       _isPro = info.entitlements.active
           .containsKey(AppConstants.rcProEntitlement);
 
       if (_isPro) {
-        final productId = package.storeProduct.identifier;
+        AnalyticsService.instance.purchaseSuccess('subscription', productId);
         final tier = _tierFromProductId(productId);
         _activeTier = tier;
         final expiration =
@@ -541,6 +607,7 @@ class SubscriptionProvider extends ChangeNotifier {
       }
       await refresh();
     } catch (e) {
+      _logPurchaseError('subscription', productId, e);
       rethrow;
     } finally {
       _isLoading = false;
@@ -551,6 +618,7 @@ class SubscriptionProvider extends ChangeNotifier {
   Future<void> restorePurchases() async {
     _isLoading = true;
     notifyListeners();
+    AnalyticsService.instance.restoreStarted();
     try {
       final info = await SubscriptionService.instance.restore();
       _isPro = info.entitlements.active
@@ -572,6 +640,10 @@ class SubscriptionProvider extends ChangeNotifier {
         );
       }
       await refresh();
+      AnalyticsService.instance.restoreCompleted(isPro: _isPro);
+    } catch (e) {
+      AnalyticsService.instance.restoreFailed(e.runtimeType.toString());
+      rethrow;
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -579,6 +651,20 @@ class SubscriptionProvider extends ChangeNotifier {
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
+
+  static void _logPurchaseError(String type, String productId, Object e) {
+    final analytics = AnalyticsService.instance;
+    if (e is PlatformException) {
+      final code = PurchasesErrorHelper.getErrorCode(e);
+      if (code == PurchasesErrorCode.purchaseCancelledError) {
+        analytics.purchaseCancelled(type, productId);
+        return;
+      }
+      analytics.purchaseFailed(type, productId, code.name);
+      return;
+    }
+    analytics.purchaseFailed(type, productId, e.runtimeType.toString());
+  }
 
   static SubscriptionTier _tierFromProductId(String productId) {
     if (productId == AppConstants.rcYearlySubId ||
@@ -631,6 +717,10 @@ class AlertsProvider extends ChangeNotifier {
     try {
       _alerts = await AlertsService.instance.loadAll();
       _error = '';
+      // Keep the background checker scheduled only while alerts are active.
+      // ignore: unawaited_futures
+      AlertsBackground.sync(hasActiveAlerts: activeCount > 0)
+          .catchError((e) => debugPrint('MyLog alerts background sync failed: $e'));
     } catch (e) {
       _error = e.toString();
     }
@@ -648,17 +738,23 @@ class AlertsProvider extends ChangeNotifier {
       targetPrice: targetPrice,
       condition: condition,
     );
+    AnalyticsService.instance.alertCreated(pair, condition.name);
     await AlertsService.instance.add(alert);
     await load();
   }
 
   Future<void> deleteAlert(String id) async {
+    AnalyticsService.instance.alertDeleted();
     await AlertsService.instance.delete(id);
     _alerts = _alerts.where((a) => a.id != id).toList();
     notifyListeners();
   }
 
   Future<void> toggleAlert(String id) async {
+    final current = _alerts.where((a) => a.id == id);
+    if (current.isNotEmpty) {
+      AnalyticsService.instance.alertToggled(!current.first.isActive);
+    }
     await AlertsService.instance.toggle(id);
     await load();
   }

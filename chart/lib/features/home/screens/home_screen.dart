@@ -17,11 +17,11 @@ import '../../charts/screens/live_chart_screen.dart';
 import '../../exit/exit_screen.dart';
 import '../../history/screens/history_screen.dart';
 import '../../onboarding/user_guide_overlay.dart';
-import '../../iap/credit_packs_screen.dart';
-import '../../paywall/paywall_screen.dart';
+import '../../store/store_screen.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import '../../settings/screens/settings_screen.dart';
+import '../../../services/analytics_service.dart';
 
 class HomeScreen extends StatefulWidget {
   final GlobalKey? guideKeyGallery;
@@ -55,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('home');
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -108,13 +109,17 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _handleSharedImagePath(String path) async {
     final file = File(path);
     if (!await file.exists()) return;
+    AnalyticsService.instance.imageSelected('share');
+    AnalyticsService.instance.currentImageSource = 'share';
     final subProv = context.read<SubscriptionProvider>();
     final canAnalyze = await subProv.canAnalyze();
     if (!canAnalyze && mounted) {
       // Out of credits → IAP credits screen. It has no "purchased" result, so
       // re-check the balance when the user comes back.
       await Navigator.of(context).push<bool>(
-        MaterialPageRoute(builder: (_) => const CreditPacksScreen()),
+        MaterialPageRoute(
+          settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
+          builder: (_) => const StoreScreen(source: 'shared_image_no_credits')),
       );
       final canNow = await subProv.canAnalyze();
       if (!canNow || !mounted) return;
@@ -135,6 +140,9 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Credit-gated image pick ───────────────────────────────────────────────
 
   Future<void> _pickImage(ImageSource source) async {
+    final analytics = AnalyticsService.instance;
+    final src = source == ImageSource.camera ? 'camera' : 'gallery';
+    analytics.imageSourceSelected(src);
     final subProv = context.read<SubscriptionProvider>();
     final canAnalyze = await subProv.canAnalyze();
 
@@ -142,7 +150,9 @@ class _HomeScreenState extends State<HomeScreen>
       // Out of credits → IAP credits screen. It has no "purchased" result, so
       // re-check the balance when the user comes back.
       await Navigator.of(context).push<bool>(
-        MaterialPageRoute(builder: (_) => const CreditPacksScreen()),
+        MaterialPageRoute(
+          settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
+          builder: (_) => const StoreScreen(source: 'home_no_credits')),
       );
       final canNow = await subProv.canAnalyze();
       if (!canNow || !mounted) return;
@@ -150,7 +160,13 @@ class _HomeScreenState extends State<HomeScreen>
 
     final picker = ImagePicker();
     final xFile = await picker.pickImage(source: source, imageQuality: 90);
-    if (xFile == null || !mounted) return;
+    if (xFile == null) {
+      analytics.imagePickCancelled(src);
+      return;
+    }
+    if (!mounted) return;
+    analytics.imageSelected(src);
+    analytics.currentImageSource = src;
 
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -235,7 +251,7 @@ class _HomeScreenState extends State<HomeScreen>
           MaterialPageRoute(
             settings: const RouteSettings(
                 name: AdNavigatorObserver.paywallRouteName),
-            builder: (_) => const PaywallScreen(),
+            builder: (_) => const StoreScreen(source: 'home_pro_card'),
           ),
         ),
         child: Container(
@@ -305,7 +321,7 @@ class _HomeScreenState extends State<HomeScreen>
         MaterialPageRoute(
           settings: const RouteSettings(
               name: AdNavigatorObserver.paywallRouteName),
-          builder: (_) => const PaywallScreen(),
+          builder: (_) => const StoreScreen(source: 'home_free_card'),
         ),
       ),
       child: Container(
@@ -529,7 +545,7 @@ class _HomeScreenState extends State<HomeScreen>
                   style: TextStyle(
                       color: AppTheme.textSecondary(context), fontSize: 14)),
             ),
-            _StatChip(label: 'Signals', icon: Icons.bolt_rounded),
+            _StatChip(label: 'Patterns', icon: Icons.bolt_rounded),
           ]),
         ],
       ),

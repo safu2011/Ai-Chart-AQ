@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/theme/app_theme.dart';
 import '../../features/providers.dart';
 import '../home/screens/home_screen.dart';
-import '../paywall/paywall_screen.dart';
+import '../../services/analytics_service.dart';
 
 class HomeScreenWithGuide extends StatefulWidget {
   final bool showPaywallOnDismiss;
@@ -129,7 +129,7 @@ class _UserGuideOverlayState extends State<UserGuideOverlay>
     _GuideStep(
       title: 'Get AI Analysis',
       description:
-          'GPT-4o Vision identifies chart patterns, support/resistance levels and trading signals. Every analysis is saved to Analysis History.',
+          'AI vision describes chart patterns, support/resistance levels and indicators for learning purposes — not financial advice. Every analysis is saved to Analysis History.',
       icon: Icons.auto_awesome_rounded,
       keyIndex: -1,
     ),
@@ -138,6 +138,8 @@ class _UserGuideOverlayState extends State<UserGuideOverlay>
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('onboarding_guide');
+    AnalyticsService.instance.onboardingStart();
 
     _fadeCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 400));
@@ -282,11 +284,13 @@ class _UserGuideOverlayState extends State<UserGuideOverlay>
       _slideCtrl.forward();
       await _scrollAndMeasure();
     } else {
+      AnalyticsService.instance.onboardingComplete(skipped: false, stepReached: _step + 1);
       _fadeCtrl.reverse().then((_) => widget.onDismiss());
     }
   }
 
   void _skip() {
+    AnalyticsService.instance.onboardingComplete(skipped: true, stepReached: _step + 1);
     _fadeCtrl.reverse().then((_) => widget.onDismiss());
   }
 

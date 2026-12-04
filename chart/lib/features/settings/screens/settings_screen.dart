@@ -10,10 +10,11 @@ import '../../../services/history_repository.dart';
 import '../../../widgets/shared_widgets.dart';
 import '../../home/screens/home_screen.dart';
 import '../../onboarding/user_guide_overlay.dart';
-import '../../paywall/paywall_screen.dart';
+import '../../store/store_screen.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import '../../rating/rating_dialog.dart';
+import '../../../services/analytics_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -25,11 +26,14 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   String _version = '';
   Widget? _adWidget;
+  bool _privacyOptionsRequired = false;
 
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('settings');
     _loadInfo();
+    _loadPrivacyOptionsStatus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<SubscriptionProvider>().refresh();
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -40,6 +44,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
         });
       }
     });
+  }
+
+  /// UMP requires a permanent way to change ad-consent choices for users in
+  /// the EEA / UK / Switzerland. The tile is shown only where it's required.
+  Future<void> _loadPrivacyOptionsStatus() async {
+    try {
+      final required = await ConsentManager.isPrivacyOptionsRequired();
+      if (mounted) setState(() => _privacyOptionsRequired = required);
+    } catch (_) {}
+  }
+
+  Future<void> _openPrivacyOptions() async {
+    AnalyticsService.instance.privacyOptionsOpened();
+    await ConsentManager.showPrivacyOptionsForm();
+    // Re-evaluate whether ads may be requested after the user's new choice.
+    await AdsProvider.getProvider().refreshConsentStatus();
   }
 
   Future<void> _loadInfo() async {
@@ -122,7 +142,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             borderColor: borderColor,
             textPrimary: textPrimary,
             textMuted: textMuted,
-            onTap: () => RatingDialogHelper.show(context),
+            onTap: () {
+              AnalyticsService.instance.rateTap('settings');
+              RatingDialogHelper.show(context);
+            },
           ),
           const SizedBox(height: Insets.sm),
           _SettingsTile(
@@ -136,6 +159,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             textMuted: textMuted,
             onTap: () => _clearHistory(context),
           ),
+          if (_privacyOptionsRequired) ...[
+            const SizedBox(height: Insets.sm),
+            _SettingsTile(
+              icon: Icons.privacy_tip_outlined,
+              title: 'Privacy Options',
+              subtitle: 'Change your ad consent choices',
+              iconColor: gold,
+              cardColor: cardColor,
+              borderColor: borderColor,
+              textPrimary: textPrimary,
+              textMuted: textMuted,
+              onTap: _openPrivacyOptions,
+            ),
+          ],
 
           const SizedBox(height: Insets.lg),
 
@@ -232,7 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   Text('Pro Subscriber',
                       style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary)),
-                  Text('Unlimited analyses • Ad-free',
+                  Text('Credits refresh each billing cycle • Ad-free',
                       style: TextStyle(fontSize: 11, color: textSecondary)),
                 ],
               ),
@@ -324,7 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   MaterialPageRoute(
                     settings: const RouteSettings(
                         name: AdNavigatorObserver.paywallRouteName),
-                    builder: (_) => const PaywallScreen(),
+                    builder: (_) => const StoreScreen(source: 'settings'),
                   ),
                 ),
                 height: 44,
@@ -351,6 +388,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ── Actions ───────────────────────────────────────────────────────────────
 
   Future<void> _showGuide(BuildContext context) async {
+    AnalyticsService.instance.guideOpened('settings');
     // Pop settings, then push the real HomeScreenWithGuide overlay
     // (same experience as first-launch, but without the paywall on dismiss)
     Navigator.pop(context);

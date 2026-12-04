@@ -23,7 +23,10 @@ class AlertsService {
 
   // ── Init ──────────────────────────────────────────────────────────────────
 
-  Future<void> init() async {
+  /// [requestPermission] is false when called from the background isolate
+  /// (no Activity to show the Android 13+ permission prompt) or at app start
+  /// (the prompt is shown when the user opens the Alerts screen instead).
+  Future<void> init({bool requestPermission = true}) async {
     if (_notifInitialized) return;
 
     const androidSettings =
@@ -54,7 +57,9 @@ class AlertsService {
     );
 
     // Request POST_NOTIFICATIONS permission on Android 13+
-    await androidPlugin?.requestNotificationsPermission();
+    if (requestPermission) {
+      await androidPlugin?.requestNotificationsPermission();
+    }
 
     _notifInitialized = true;
   }
@@ -68,6 +73,9 @@ class AlertsService {
 
   Future<List<PriceAlert>> loadAll() async {
     final p = await SharedPreferences.getInstance();
+    // The background isolate and the UI isolate each keep a cache; reload so
+    // both always see the latest alerts / triggered state.
+    await p.reload();
     final raw = p.getStringList(_kAlertsKey) ?? [];
     return raw
         .map((s) => PriceAlert.fromJson(jsonDecode(s) as Map<String, dynamic>))

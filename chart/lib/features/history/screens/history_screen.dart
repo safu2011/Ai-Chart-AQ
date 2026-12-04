@@ -9,6 +9,7 @@ import '../../../models/chart_analysis.dart';
 import '../../../widgets/shared_widgets.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
+import '../../../services/analytics_service.dart';
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
@@ -23,6 +24,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('history');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<HistoryProvider>().load();
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -325,6 +327,7 @@ class _HistoryItem extends StatelessWidget {
   }
 
   void _openDetail(BuildContext context) {
+    AnalyticsService.instance.historyItemOpen();
     if (analysis.chartImagePath == null) return;
     final file = File(analysis.chartImagePath!);
     if (!file.existsSync()) {

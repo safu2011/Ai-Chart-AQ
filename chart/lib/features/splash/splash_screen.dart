@@ -7,10 +7,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../features/providers.dart';
-import '../../providers/ads_provider.dart';
 import '../home/screens/home_screen.dart';
 import '../onboarding/user_guide_overlay.dart';
-import '../iap/credit_packs_screen.dart';
+import '../store/store_screen.dart';
+import '../../core/navigation/ad_navigator_observer.dart';
+import '../../services/analytics_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -56,6 +57,7 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('splash');
 
     _logoCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 900));
@@ -226,22 +228,37 @@ class _SplashScreenState extends State<SplashScreen>
 
   bool _getStartedTapped = false;
 
-  /// "Get Started" button handler — shows an interstitial ad unconditionally
-  /// (no counter/timer checks) before continuing to `_proceed()`.
+  /// "Get Started" button handler. No interstitial here any more: an ad that
+  /// opens the instant a button is tapped is the classic accidental-click
+  /// pattern AdMob penalises, and it was shown to Pro users too.
   void _onGetStartedTap() {
     if (_getStartedTapped) return;
     _getStartedTapped = true;
-    AdsProvider.getProvider().loadAndShowInterstitialAd(
-      () {
-        if (mounted) _proceed();
-      },
-      showAdWithoutCounterCheck: true,
-    );
+    if (mounted) _proceed();
+  }
+
+  static const _kLaunchUpsellLastMs = 'launch_upsell_last_ms';
+
+  /// Launch-time upsell only for free users with no credits left, and no
+  /// more than once every 24 hours.
+  Future<bool> _shouldShowLaunchUpsell(SubscriptionProvider sub) async {
+    if (sub.isPro) return false;
+    if (sub.totalCredits > 0) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final last = prefs.getInt(_kLaunchUpsellLastMs);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (last != null &&
+        now - last < const Duration(hours: 24).inMilliseconds) {
+      return false;
+    }
+    await prefs.setInt(_kLaunchUpsellLastMs, now);
+    return true;
   }
 
   void _proceed() async {
     final prefs = await SharedPreferences.getInstance();
     final isFirstTime = !(prefs.getBool('guide_shown') ?? false);
+    AnalyticsService.instance.getStartedTap(firstLaunch: isFirstTime);
 
     if (!mounted) return;
 
@@ -259,30 +276,30 @@ class _SplashScreenState extends State<SplashScreen>
           ),
         ),
       ).then((v) async {
-        if (!subProv.isPro) {
-          print("Navigating to IAP credits screen");
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) => _CreditPacksThenHome(),
-            ),
-          );
-        } else {
-          print("Navigating to HomeScreen");
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) => HomeScreen(),
-            ),
-          );
-        }
+        // First launch: the user still has their free analyses, so go
+        // straight to Home and let them try the core feature first. The
+        // purchase screens appear only when they actually run out of credits
+        // (HomeScreen / analysis result handle that).
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => HomeScreen(),
+          ),
+        );
       });
     } else {
 
       if (!mounted) return;
 
-      if (!subProv.isPro) {
-        // Not subscribed → open IAP credits screen, then home on back
+      if (await _shouldShowLaunchUpsell(subProv)) {
+        // Not subscribed AND out of credits → show the credits screen once
+        // (at most once a day), then Home on back. Users who still have
+        // credits go straight to Home instead of being pushed to a paywall
+        // on every launch.
+        if (!mounted) return;
         Navigator.of(context).pushReplacement(
           PageRouteBuilder(
+            settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
             transitionDuration: const Duration(milliseconds: 600),
             pageBuilder: (_, animation, __) => FadeTransition(
               opacity: animation,
@@ -770,8 +787,9 @@ class _ImmediateCreditPacksState extends State<_ImmediateCreditPacks> {
     if (!mounted) return;
     await Navigator.of(context).push(
       PageRouteBuilder(
+        settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
         pageBuilder: (_, anim, __) =>
-            FadeTransition(opacity: anim, child: const CreditPacksScreen()),
+            FadeTransition(opacity: anim, child: const StoreScreen(source: 'launch_no_credits')),
         transitionDuration: const Duration(milliseconds: 400),
       ),
     );

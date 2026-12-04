@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/app_constants.dart';
@@ -43,7 +44,7 @@ class CreditsService {
 
     final current = p.getInt(_kIapCredits) ?? 0;
     await p.setInt(_kIapCredits, current + credits);
-    print('MyLog IAP credits granted: +$credits (balance ${current + credits})');
+    debugPrint('MyLog IAP credits granted: +$credits (balance ${current + credits})');
     return true;
   }
 

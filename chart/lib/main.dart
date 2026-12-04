@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:provider/provider.dart';
 
 import 'core/constants/app_constants.dart';
@@ -13,6 +14,9 @@ import 'core/theme/app_theme.dart';
 import 'features/providers.dart';
 import 'features/splash/splash_screen.dart';
 import 'providers/ads_provider.dart';
+import 'services/alerts_background.dart';
+import 'services/alerts_service.dart';
+import 'services/analytics_service.dart';
 import 'services/subscription_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -20,30 +24,33 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await SystemChrome.setPreferredOrientations([
+  // ── Logging ───────────────────────────────────────────────────────────────
+  // All app logging goes through debugPrint, which is silenced in release
+  // builds so nothing (API responses, IDs, purchase details) reaches logcat.
+  if (kReleaseMode) {
+    debugPrint = (String? message, {int? wrapWidth}) {};
+  }
+
+  // Edge-to-edge (Android 15+ enforces it for targetSdk 35+). We no longer
+  // set status / navigation bar colours (deprecated APIs flagged by Play);
+  // only the icon brightness is controlled, in AiChartAnalyzerApp.build().
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  unawaited(SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
-  ]);
+  ]));
 
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-  ));
-
-  // ── Firebase ─────────────────────────────────────────────────────────────
+  // ── Firebase + Crashlytics ────────────────────────────────────────────────
   await Firebase.initializeApp();
-
-  // ── AdMob SDK ─────────────────────────────────────────────────────────────
-  // Consent + MobileAds.init happen AFTER the widget tree is ready so that
-  // AdsProvider.initialize() has access to navigatorKey.currentContext.
-  // We only init the SDK here; AdsProvider.initialize() handles consent +
-  // Remote Config fetch when the splash screen mounts.
-  await MobileAds.instance.initialize();
-
-  // ── Service Initialisation ───────────────────────────────────────────────
-  await Future.wait([
-    SubscriptionService.instance.init(),
-    // AlertsService.instance.init(),
-  ]);
+  // Report Flutter framework errors and uncaught async errors to Crashlytics
+  // (previously only native Android crashes were captured).
+  await FirebaseCrashlytics.instance
+      .setCrashlyticsCollectionEnabled(!kDebugMode);
+  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+  PlatformDispatcher.instance.onError = (error, stack) {
+    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+    return true;
+  };
 
   // ── Providers ─────────────────────────────────────────────────────────────
   final themeProvider        = ThemeProvider();
@@ -57,12 +64,13 @@ Future<void> main() async {
   // Wire callbacks
   analysisProvider.onAnalysisComplete = () => historyProvider.load();
 
-  // Prefetch subscription status & alerts
-  await Future.wait([
-    subscriptionProvider.refresh(),
-    alertsProvider.load(),
-  ]);
-
+  // ── First frame ASAP (ANR fix) ────────────────────────────────────────────
+  // Previously RevenueCat setup, notification setup, the subscription refresh
+  // and the alerts load were all awaited BEFORE runApp(), so the window had
+  // no focused content for several seconds on slow devices/networks — the
+  // "Input dispatching timed out (No focused window)" ANRs in Play vitals.
+  // Now the UI starts immediately and these run in the background. The
+  // splash screen already refreshes the subscription before navigating.
   runApp(
     MultiProvider(
       providers: [
@@ -77,6 +85,31 @@ Future<void> main() async {
       child: const AiChartAnalyzerApp(),
     ),
   );
+
+  unawaited(_initServicesInBackground(subscriptionProvider, alertsProvider));
+}
+
+Future<void> _initServicesInBackground(
+  SubscriptionProvider subscriptionProvider,
+  AlertsProvider alertsProvider,
+) async {
+  try {
+    await Future.wait([
+      SubscriptionService.instance.init(),
+      // Creates the notification channel (no permission prompt here — that
+      // is asked on the Alerts screen) so alerts can be shown from the start.
+      AlertsService.instance.init(requestPermission: false),
+      AlertsBackground.initialize(),
+    ]);
+    await Future.wait([
+      subscriptionProvider.refresh(),
+      alertsProvider.load(),
+    ]);
+    AnalyticsService.instance.setUserTier(subscriptionProvider.isPro);
+  } catch (e, st) {
+    debugPrint('MyLog background init failed: $e');
+    FirebaseCrashlytics.instance.recordError(e, st);
+  }
 }
 
 class AiChartAnalyzerApp extends StatefulWidget {
@@ -106,17 +139,10 @@ class _AiChartAnalyzerAppState extends State<AiChartAnalyzerApp> {
           // the real AdMob ad unit IDs.
           .initialize(navigatorKey.currentContext!, showTestAds: !kReleaseMode)
           .then((_) {
-        print("MyLog Got Response from AdsProvider");
-        if (AdsProvider.loadAdsOnStart) {
-          // AdsProvider.getProvider().loadInterstitialAd(null);
-          // AdsProvider.getProvider().preloadHomeScreenNativeAd(navigatorKey.currentContext!);
-          final p = AdsProvider.getProvider();
-          if (p.splash_screen_continue_ad_type == 2) {
-            p.appOpenAdManager?.loadApOpenAd(null);
-          } else if (p.splash_screen_continue_ad_type == 1) {
-            p.loadInterstitialAd(null);
-          }
-        }
+        // Ads are preloaded inside initialize() only if consent allows it.
+        // (The old "loadAdsOnStart" fallback loaded ads even when consent
+        // was not obtained — removed.)
+        debugPrint("MyLog Got Response from AdsProvider");
       });
     });
   }
@@ -131,10 +157,11 @@ class _AiChartAnalyzerAppState extends State<AiChartAnalyzerApp> {
   Widget build(BuildContext context) {
     final isDark = context.watch<ThemeProvider>().isDark;
 
+    // Only icon brightness — no bar colours (deprecated on Android 15+;
+    // the app draws edge-to-edge behind transparent system bars).
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarColor: isDark ? AppColorsDark.bg : AppColorsLight.bg,
+      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
       systemNavigationBarIconBrightness:
           isDark ? Brightness.light : Brightness.dark,
     ));

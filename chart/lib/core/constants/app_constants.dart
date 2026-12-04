@@ -6,6 +6,10 @@ class AppConstants {
   static const appName = 'AI Chart Analyzer';
   static const appVersion = '1.0.0';
 
+  /// Public developer contact (same as the Play store listing contact).
+  /// Used for in-app reports of AI-generated results.
+  static const supportEmail = 'qakram480@gmail.com';
+
   // ── OpenAI ─────────────────────────────────────────────────────────────────
   // chabbi is the compile-time / offline fallback for the OpenAI API key.
   // At runtime it is overridden by the value fetched from Firebase Remote Config

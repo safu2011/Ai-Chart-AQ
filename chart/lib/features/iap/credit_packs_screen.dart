@@ -7,18 +7,26 @@ import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/shared_widgets.dart';
 import '../providers.dart';
+import '../../services/analytics_service.dart';
 
+/// "Credits" tab of the merged StoreScreen.
+///
 /// One-time credit packs ($1 / $3 / $7 / $10). Credits are lifetime — they
 /// never expire, are spent before subscription credits, and are unaffected
 /// by subscription renewal or lapse.
-class CreditPacksScreen extends StatefulWidget {
-  const CreditPacksScreen({super.key});
+class CreditPacksTab extends StatefulWidget {
+  const CreditPacksTab({super.key});
 
   @override
-  State<CreditPacksScreen> createState() => _CreditPacksScreenState();
+  State<CreditPacksTab> createState() => _CreditPacksTabState();
 }
 
-class _CreditPacksScreenState extends State<CreditPacksScreen> {
+class _CreditPacksTabState extends State<CreditPacksTab>
+    with AutomaticKeepAliveClientMixin {
+  // Keep scroll position / loaded state when switching tabs.
+  @override
+  bool get wantKeepAlive => true;
+
   @override
   void initState() {
     super.initState();
@@ -30,18 +38,11 @@ class _CreditPacksScreenState extends State<CreditPacksScreen> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final sub = context.watch<SubscriptionProvider>();
     final gold = AppTheme.gold(context);
 
-    return PopScope(
-      canPop: !sub.isIapPurchasing,
-      child: Scaffold(
-        backgroundColor: AppTheme.bgColor(context),
-        appBar: AppTopBar(
-          title: 'Buy Credits',
-          showBack: !sub.isIapPurchasing,
-        ),
-        body: Stack(
+    return Stack(
           children: [
             SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(
@@ -103,12 +104,11 @@ class _CreditPacksScreenState extends State<CreditPacksScreen> {
                 ),
               ),
           ],
-        ),
-      ),
     );
   }
 
   Future<void> _buy(IapPack pack) async {
+    AnalyticsService.instance.creditPackSelected(pack.productId);
     final sub = context.read<SubscriptionProvider>();
     final messenger = ScaffoldMessenger.of(context);
     try {

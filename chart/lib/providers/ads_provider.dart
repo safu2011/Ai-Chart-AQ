@@ -7,7 +7,6 @@ import 'package:chart/core/theme/app_theme.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,26 +14,38 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/constants/app_constants.dart';
 import '../features/providers.dart';
 import '../main.dart';
+import '../services/remote_config_service.dart';
 
 // ─── SharedPreferences keys ───────────────────────────────────────────────────
-// Note: ad unit IDs and ad-placement config no longer come from Remote Config
-// (see _kLocalRealAdsJson / _kLocalAdsConfigJson below), so they no longer
-// need SharedPreferences-cache keys. SHOW_ADS is still remote-driven.
 const String _kShowAds = 'rc_show_ads';
+const String _kShowCreditsFirst = 'rc_show_credits_screen_first';
+// Last Remote Config values for the ad unit IDs / placement rules, applied
+// instantly on the next launch (before the background fetch finishes).
+const String _kRcRealAds = 'rc_real_ads_json';
+const String _kRcAdsConfig = 'rc_ads_configuration_json';
+
+// Remote Config parameter names
+const String _rcRealAds = 'Real_Ads';
+const String _rcAdsConfig = 'Ads_configuration';
 // Credit / API key keys
 const String _kChabbi = 'rc_chabbi';
 const String _kWeeklyCredits = 'rc_weekly_credits';
 const String _kMonthlyCredits = 'rc_monthly_credits';
 const String _kYearlyCredits = 'rc_yearly_credits';
 
-// ─── Locally-bundled ad configuration ─────────────────────────────────────
-// Ad unit IDs and ad-placement rules used to be fetched from Remote Config
-// keys "Real_Ads" / "Ads_configuration". Per product decision, they are now
-// parsed from these local JSON blobs so ad loading/placement NEVER waits on
-// a network Remote Config fetch. Only Remote Config-only values (chabbi API
-// key, credit amounts, SHOW_ADS / show_remote_paywall flags) still come from
-// Remote Config, fetched in parallel in the background (see
-// _fetchRemoteConfigInBackground below).
+// ─── Ad configuration: Remote Config with bundled defaults ───────────────────
+// Ad unit IDs ("Real_Ads") and ad-placement / frequency rules
+// ("Ads_configuration") are controlled from Firebase Remote Config so they
+// can be tuned without an app update. Ad loading NEVER waits for the network:
+//   1. the bundled JSON below is applied immediately (also used as the
+//      Remote Config in-app defaults),
+//   2. the last successfully fetched Remote Config values (cached in
+//      SharedPreferences) are applied on top, still synchronously at start,
+//   3. the background fetch applies fresh values as soon as it completes
+//      (they affect the next ad loads) and caches them for the next launch.
+// Invalid / partial JSON from Remote Config is ignored key by key, so a typo
+// in the console can never break ads. Keep these blobs identical to the
+// values published in Remote Config.
 const String _kLocalRealAdsJson = '''
 {
   "androidAdId": "ca-app-pub-6600265429238791~5045662284",
@@ -47,12 +58,18 @@ const String _kLocalRealAdsJson = '''
 }
 ''';
 
+// Ad frequency rules (tuned down to protect the AdMob account from
+// accidental / invalid clicks):
+//   - an interstitial needs at least 5 screen changes AND 120 s since the
+//     previous one (and 120 s since app start),
+//   - at most 15 full-screen ads per session,
+//   - after 3 ad clicks in one session, no more ads are shown that session.
 const String _kLocalAdsConfigJson = '''
 {
   "userInteractionCounterLimit": 5,
-  "interstital_timer_in_seconds": 1,
-  "ads_show_counter_limit": 1000,
-  "ads_clicked_counter_limit": 10,
+  "interstital_timer_in_seconds": 120,
+  "ads_show_counter_limit": 15,
+  "ads_clicked_counter_limit": 3,
   "splash_screen_continue_ad_type": 1,
   "splash_screen_bottom_ad": 0,
   "on_boarding_screen_bottom_ad": 5,
@@ -67,8 +84,41 @@ const String _kLocalAdsConfigJson = '''
 ''';
 
 class AdsProvider extends ChangeNotifier {
+  // ── Ad gating ──────────────────────────────────────────────────────────────
+  // Ads are shown only when ALL of these are true:
+  //   1. Remote Config "SHOW_ADS" is on (kill switch),
+  //   2. the user is NOT a Pro subscriber (paywall promises "Ad-free"),
+  //   3. UMP consent allows ad requests (EEA/UK/CH consent requirement).
+  // Every ad code path checks SHOW_ADS, so this single getter covers
+  // interstitials, app-open, rewarded, native and banner ads.
+  static bool _remoteShowAds = true;
+  static bool _userIsPro = false;
+  static bool _consentAllowsAds = false;
+  static bool _mobileAdsInitialized = false;
+
+  static bool get SHOW_ADS =>
+      _remoteShowAds && !_userIsPro && _consentAllowsAds;
+
+  static bool get isUserPro => _userIsPro;
+
+  /// Called by SubscriptionProvider whenever the Pro status is (re)computed.
+  /// Turning Pro on immediately stops every ad type and drops preloaded
+  /// full-screen ads so nothing already in memory can still be shown.
+  static void setUserIsPro(bool isPro) {
+    if (_userIsPro == isPro) return;
+    _userIsPro = isPro;
+    final ctx = navigatorKey.currentContext;
+    if (isPro && ctx != null) {
+      try {
+        getProvider()._disposePreloadedAds();
+      } catch (_) {}
+    }
+  }
+
+  // Personalisation is decided by the UMP consent (TCF string read by the
+  // SDK), so we do NOT force non-personalised ads here. Forcing it (the old
+  // inverted flag) made every request non-personalised and cut eCPM.
   static bool isShowPersonalizedAd = true;
-  static bool SHOW_ADS = true;
   bool show_remote_paywall = false;
 
   FirebaseRemoteConfig? remoteConfig;
@@ -135,7 +185,7 @@ class AdsProvider extends ChangeNotifier {
   static final AdRequest request = AdRequest(
     keywords: <String>['finance', 'crypto', 'trading'],
     contentUrl: 'http://aichartanalyzer.com',
-    nonPersonalizedAds: isShowPersonalizedAd,
+    nonPersonalizedAds: !isShowPersonalizedAd,
   );
 
   bool isRewardAdLoading = false;
@@ -146,15 +196,16 @@ class AdsProvider extends ChangeNotifier {
   Future<bool> initialize(BuildContext context, {bool showTestAds = true}) async {
     // Ad unit IDs + ad placement rules are parsed from the local JSON blobs
     // immediately — this never waits on a network call.
-    if(!showTestAds){
-      _applyLocalAdIds();
+    _useRealAdIds = !showTestAds;
+    if (_useRealAdIds) {
+      _applyAdIds(_decode(_kLocalRealAdsJson), 'bundled');
     }
+    _applyAdsConfig(_decode(_kLocalAdsConfigJson), 'bundled');
+    await _applyCachedRemoteAdSettings();
+    await _loadCachedStoreTabSetting();
 
-    _applyLocalAdsConfig();
-
-    if (Platform.isAndroid && SHOW_ADS) {
-      await setAdMobAppId();
-    }
+    // The AdMob App ID now lives only in AndroidManifest.xml (the old
+    // runtime "changeApplicationId" method channel had no effect).
 
     appOpenAdManager = AppOpenAdManager(androidAppOpenId);
 
@@ -163,68 +214,165 @@ class AdsProvider extends ChangeNotifier {
     // NOT awaited here so it can never delay ad loading or ad placement.
     // ignore: unawaited_futures
     _fetchRemoteConfigInBackground(context, showTestAds: showTestAds);
-    print("MyLog canRequestAds calling");
-    if (await ConsentManager.canRequestAds()) {
-      print("MyLog canRequestAds returned true");
-      if (splash_screen_continue_ad_type == 2) {
-        print("MyLog Loading loadApOpenAd");
-        appOpenAdManager?.loadApOpenAd(null);
-      }
-      print("MyLog Preloading interstitial for entire app");
-      loadInterstitialAd(null);
-      // Preload the home screen native ad so it's ready the instant Home opens.
-      preloadHomeScreenNativeAd(context);
-    } else {
-      print("MyLog canRequestAds returned false");
-      loadAdsOnStart = true;
-    }
+
+    // ── Consent FIRST, then the Mobile Ads SDK ────────────────────────────
+    // Google's EU User Consent Policy requires a certified CMP (UMP) to ask
+    // EEA/UK/Swiss users before any ad request. The SDK is initialised and
+    // ads are preloaded only when canRequestAds() is true.
+    await ConsentManager.gatherConsent();
+    await refreshConsentStatus();
 
     notifyListeners();
     return true;
   }
 
-  void _applyLocalAdIds() {
-    final Map<String, dynamic> idsMap = jsonDecode(_kLocalRealAdsJson);
-    androidAdId = idsMap["androidAdId"] ?? androidAdId;
-    androidInterstitialId =
-        idsMap["androidInterstitialId"] ?? androidInterstitialId;
-    androidNativeId = idsMap["androidNativeId"] ?? androidNativeId;
-    androidAppOpenId = idsMap["androidAppOpenId"] ?? androidAppOpenId;
-    androidBannerId = idsMap["androidBannerId"] ?? androidBannerId;
-    androidBannerIdCollapsable =
-        idsMap["androidBannerIdCollapsable"] ?? androidBannerIdCollapsable;
-    androidRewardAdId = idsMap["androidRewardAdId"] ?? androidRewardAdId;
-    print("MyLog Ad unit IDs parsed locally (no Remote Config wait): $idsMap");
+  /// Re-reads the UMP consent status (e.g. after the user changes their
+  /// choice in Settings → Privacy options) and initialises / preloads ads
+  /// only when ad requests are allowed.
+  Future<void> refreshConsentStatus() async {
+    final allowed = await ConsentManager.canRequestAds();
+    debugPrint("MyLog canRequestAds = $allowed");
+    if (!allowed) {
+      _consentAllowsAds = false;
+      _disposePreloadedAds();
+      notifyListeners();
+      return;
+    }
+    if (!_mobileAdsInitialized) {
+      await MobileAds.instance.initialize();
+      _mobileAdsInitialized = true;
+    }
+    _consentAllowsAds = true;
+    if (SHOW_ADS) {
+      // Interstitial preload only — no app-open ad on cold start.
+      loadInterstitialAd(null);
+      final ctx = navigatorKey.currentContext;
+      if (ctx != null) preloadHomeScreenNativeAd(ctx);
+    }
+    notifyListeners();
   }
 
-  void _applyLocalAdsConfig() {
-    final Map<String, dynamic> jsonMap = jsonDecode(_kLocalAdsConfigJson);
+  /// Drops any full-screen / native ads already loaded in memory.
+  void _disposePreloadedAds() {
+    _interstitialAd?.dispose();
+    _interstitialAd = null;
+    rewardedAd?.dispose();
+    rewardedAd = null;
+    _preloadedHomeNativeAd?.dispose();
+    _preloadedHomeNativeAd = null;
+    appOpenAdManager?.dispose();
+  }
+
+  /// Debug/profile builds keep Google's test ad unit IDs.
+  bool _useRealAdIds = false;
+
+  static Map<String, dynamic>? _decode(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final v = jsonDecode(raw);
+      return v is Map<String, dynamic> ? v : null;
+    } catch (e) {
+      debugPrint('MyLog invalid ads JSON ignored: $e');
+      return null;
+    }
+  }
+
+  static int _int(Map<String, dynamic> m, String key, int fallback) {
+    final v = m[key];
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? fallback;
+    return fallback;
+  }
+
+  static String _id(Map<String, dynamic> m, String key, String fallback) {
+    final v = m[key];
+    return (v is String && v.startsWith('ca-app-pub-')) ? v : fallback;
+  }
+
+  Future<void> _loadCachedStoreTabSetting() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      RemoteConfigService.showCreditsScreenFirst =
+          prefs.getBool(_kShowCreditsFirst) ??
+              RemoteConfigService.showCreditsScreenFirstDefault;
+    } catch (_) {}
+  }
+
+  Future<void> _applyCachedRemoteAdSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_useRealAdIds) {
+        _applyAdIds(_decode(prefs.getString(_kRcRealAds) ?? ''), 'cached RC');
+      }
+      _applyAdsConfig(
+          _decode(prefs.getString(_kRcAdsConfig) ?? ''), 'cached RC');
+    } catch (_) {}
+  }
+
+  void _applyAdIds(Map<String, dynamic>? idsMap, String origin) {
+    if (idsMap == null) return;
+    // The App ID itself lives in AndroidManifest.xml (cannot change at
+    // runtime); only ad unit IDs are applied here.
+    androidAdId = _id(idsMap, "androidAdId", androidAdId);
+    androidInterstitialId =
+        _id(idsMap, "androidInterstitialId", androidInterstitialId);
+    androidNativeId = _id(idsMap, "androidNativeId", androidNativeId);
+    androidAppOpenId = _id(idsMap, "androidAppOpenId", androidAppOpenId);
+    appOpenAdManager?.id = androidAppOpenId;
+    androidBannerId = _id(idsMap, "androidBannerId", androidBannerId);
+    androidBannerIdCollapsable =
+        _id(idsMap, "androidBannerIdCollapsable", androidBannerIdCollapsable);
+    androidRewardAdId = _id(idsMap, "androidRewardAdId", androidRewardAdId);
+    debugPrint("MyLog Ad unit IDs applied ($origin)");
+  }
+
+  void _applyAdsConfig(Map<String, dynamic>? m, String origin) {
+    if (m == null) return;
     userInteractionCounterLimit =
-        jsonMap["userInteractionCounterLimit"] ?? userInteractionCounterLimit;
-    interstital_timer_in_seconds = jsonMap["interstital_timer_in_seconds"] ??
-        interstital_timer_in_seconds;
+        _int(m, "userInteractionCounterLimit", userInteractionCounterLimit);
+    interstital_timer_in_seconds =
+        _int(m, "interstital_timer_in_seconds", interstital_timer_in_seconds);
     ads_show_counter_limit =
-        jsonMap["ads_show_counter_limit"] ?? ads_show_counter_limit;
+        _int(m, "ads_show_counter_limit", ads_show_counter_limit);
     ads_clicked_counter_limit =
-        jsonMap["ads_clicked_counter_limit"] ?? ads_clicked_counter_limit;
-    splash_screen_continue_ad_type = jsonMap["splash_screen_continue_ad_type"] ??
-        splash_screen_continue_ad_type;
+        _int(m, "ads_clicked_counter_limit", ads_clicked_counter_limit);
+    splash_screen_continue_ad_type = _int(
+        m, "splash_screen_continue_ad_type", splash_screen_continue_ad_type);
     splash_screen_bottom_ad =
-        jsonMap["splash_screen_bottom_ad"] ?? splash_screen_bottom_ad;
+        _int(m, "splash_screen_bottom_ad", splash_screen_bottom_ad);
     on_boarding_screen_bottom_ad =
-        jsonMap["on_boarding_screen_bottom_ad"] ?? on_boarding_screen_bottom_ad;
-    home_screen_middle = jsonMap["home_screen_middle"] ?? home_screen_middle;
-    history_screen_top = jsonMap["history_screen_top"] ?? history_screen_top;
-    alerts_screen_top = jsonMap["alerts_screen_top"] ?? alerts_screen_top;
+        _int(m, "on_boarding_screen_bottom_ad", on_boarding_screen_bottom_ad);
+    home_screen_middle = _int(m, "home_screen_middle", home_screen_middle);
+    history_screen_top = _int(m, "history_screen_top", history_screen_top);
+    alerts_screen_top = _int(m, "alerts_screen_top", alerts_screen_top);
     settings_screen_bottom =
-        jsonMap["settings_screen_bottom"] ?? settings_screen_bottom;
+        _int(m, "settings_screen_bottom", settings_screen_bottom);
     live_chart_screen_top =
-        jsonMap["live_chart_screen_top"] ?? live_chart_screen_top;
-    analysis_result_screen_middle = jsonMap["analysis_result_screen_middle"] ??
-        analysis_result_screen_middle;
-    exit_screen_top = jsonMap["exit_screen_top"] ?? exit_screen_top;
-    print(
-        "MyLog Ads placement config parsed locally (no Remote Config wait): $jsonMap");
+        _int(m, "live_chart_screen_top", live_chart_screen_top);
+    analysis_result_screen_middle = _int(
+        m, "analysis_result_screen_middle", analysis_result_screen_middle);
+    exit_screen_top = _int(m, "exit_screen_top", exit_screen_top);
+    debugPrint("MyLog Ads placement config applied ($origin): $m");
+  }
+
+  /// Reads Real_Ads / Ads_configuration from the activated Remote Config,
+  /// applies valid values and caches them for the next launch.
+  Future<void> _applyRemoteAdSettings(SharedPreferences prefs) async {
+    final rc = remoteConfig;
+    if (rc == null) return;
+    final adsCfgRaw = rc.getString(_rcAdsConfig);
+    final adsCfg = _decode(adsCfgRaw);
+    if (adsCfg != null) {
+      _applyAdsConfig(adsCfg, 'Remote Config');
+      await prefs.setString(_kRcAdsConfig, adsCfgRaw);
+    }
+    final realAdsRaw = rc.getString(_rcRealAds);
+    final realAds = _decode(realAdsRaw);
+    if (realAds != null) {
+      if (_useRealAdIds) _applyAdIds(realAds, 'Remote Config');
+      await prefs.setString(_kRcRealAds, realAdsRaw);
+    }
   }
 
   // ── Preloaded home-screen native ad ───────────────────────────────────────
@@ -236,25 +384,16 @@ class AdsProvider extends ChangeNotifier {
     }
     if (_preloadedHomeNativeAd != null || _preloadingHomeNativeAd) return;
     _preloadingHomeNativeAd = true;
-    print("MyLog Preloading home_screen_middle native ad");
+    debugPrint("MyLog Preloading home_screen_middle native ad");
     final ad = await _loadCustomNativeAd(ctx, androidNativeId);
     _preloadedHomeNativeAd = ad;
     _preloadingHomeNativeAd = false;
-    print("MyLog home_screen_middle native ad preloaded = ${ad != null}");
-  }
-
-  Future<void> setAdMobAppId() async {
-    try {
-      const MethodChannel('app/method_channel')
-          .invokeMethod('changeApplicationId', {"id": androidAdId});
-    } on PlatformException catch (e) {
-      print("MyLog error in platform invoke $e");
-    }
+    debugPrint("MyLog home_screen_middle native ad preloaded = ${ad != null}");
   }
 
   // ── Interstitial ───────────────────────────────────────────────────────────
   void loadInterstitialAd(Function? functionToTrigger, {String? adId}) {
-    print("MyLog loadInterstitialAd called SHOW_ADS= $SHOW_ADS");
+    debugPrint("MyLog loadInterstitialAd called SHOW_ADS= $SHOW_ADS");
     if (SHOW_ADS) {
       if (adsShownCounter > ads_show_counter_limit) {
         isInterstitialAdLoading = false;
@@ -265,13 +404,13 @@ class AdsProvider extends ChangeNotifier {
         return;
       }
       isInterstitialAdLoading = true;
-      print("MyLog INTERSTITIAL AD LOADING");
+      debugPrint("MyLog INTERSTITIAL AD LOADING");
       InterstitialAd.load(
         adUnitId: adId ?? androidInterstitialId,
         request: request,
         adLoadCallback: InterstitialAdLoadCallback(
           onAdLoaded: (InterstitialAd ad) {
-            print("MyLog INTERSTITIAL AD LOADED");
+            debugPrint("MyLog INTERSTITIAL AD LOADED");
             adLoadedCount++;
             isInterstitialAdLoading = false;
             _interstitialAd = ad;
@@ -282,7 +421,7 @@ class AdsProvider extends ChangeNotifier {
             }
           },
           onAdFailedToLoad: (LoadAdError error) {
-            if (kDebugMode) print('INTERSTITIAL AD failed to load: $error.');
+            if (kDebugMode) debugPrint('INTERSTITIAL AD failed to load: $error.');
             _interstitialAd = null;
             isInterstitialAdLoading = false;
             if (functionToTrigger != null) {
@@ -307,7 +446,7 @@ class AdsProvider extends ChangeNotifier {
     bool? showAdWithoutCounterCheck,
     String? adId,
   }) async {
-    print("MYLOG = loadAndShowInterstitialAd called");
+    debugPrint("MYLOG = loadAndShowInterstitialAd called");
     if (adsShownCounter > ads_show_counter_limit) {
       functionToTrigger();
       return;
@@ -387,7 +526,7 @@ class AdsProvider extends ChangeNotifier {
       onAdFailedToShowFullScreenContent:
           (InterstitialAd ad, AdError error) async {
         _interstitialAd = null;
-        if (kDebugMode) print('$ad onAdFailedToShowFullScreenContent: $error');
+        if (kDebugMode) debugPrint('$ad onAdFailedToShowFullScreenContent: $error');
         ad.dispose();
         functionToTrigger();
         loadInterstitialAd(null);
@@ -451,13 +590,13 @@ class AdsProvider extends ChangeNotifier {
           request: const AdRequest(),
           rewardedAdLoadCallback: RewardedAdLoadCallback(
             onAdLoaded: (rewardedAd) {
-              print('REWARDED AD LOADED');
+              debugPrint('REWARDED AD LOADED');
               this.rewardedAd = rewardedAd;
               if (functionToTrigger != null) showRewardAd(functionToTrigger);
               isRewardAdLoading = false;
             },
             onAdFailedToLoad: (error) {
-              print('REWARDED AD LOADED Failed: $error');
+              debugPrint('REWARDED AD LOADED Failed: $error');
               if (functionToTrigger != null) functionToTrigger();
               isRewardAdLoading = false;
             },
@@ -506,7 +645,7 @@ class AdsProvider extends ChangeNotifier {
     rewardedAd!.show(
       onUserEarnedReward: (ad, reward) {
         rewardReceived = true;
-        print('User earned reward of ${reward.amount} type ${reward.type}');
+        debugPrint('User earned reward of ${reward.amount} type ${reward.type}');
       },
     );
     adsShownCounter++;
@@ -575,7 +714,7 @@ class AdsProvider extends ChangeNotifier {
   }
 
   Future<NativeAd?> _loadCustomNativeAd(BuildContext context, String id) async {
-    print("MYLOG DARK MODE = ${ThemeProvider.getProvider().isDark}");
+    debugPrint("MYLOG DARK MODE = ${ThemeProvider.getProvider().isDark}");
     final completer = Completer<NativeAd?>();
     NativeAd nativeAd = NativeAd.fromAdManagerRequest(
       adUnitId: id,
@@ -584,7 +723,7 @@ class AdsProvider extends ChangeNotifier {
       listener: NativeAdListener(
         onAdLoaded: (ad) => completer.complete(ad as NativeAd),
         onAdFailedToLoad: (ad, error) {
-          print("MyLog Custom Native Ad failed: $error");
+          debugPrint("MyLog Custom Native Ad failed: $error");
           ad.dispose();
           completer.complete(null);
         },
@@ -717,7 +856,7 @@ class AdsProvider extends ChangeNotifier {
         },
         onAdLoaded: (ad) => completer.complete(ad as NativeAd),
         onAdFailedToLoad: (ad, error) {
-          print("MyLog Native Ad failed to load: $error");
+          debugPrint("MyLog Native Ad failed to load: $error");
           ad.dispose();
           completer.complete(null);
         },
@@ -825,7 +964,7 @@ class AdsProvider extends ChangeNotifier {
         },
         onAdLoaded: (ad) => completer.complete(ad as BannerAd),
         onAdFailedToLoad: (ad, error) {
-          print("MyLog banner Ad failed to load: $error");
+          debugPrint("MyLog banner Ad failed to load: $error");
           ad.dispose();
           completer.complete(null);
         },
@@ -844,10 +983,10 @@ class AdsProvider extends ChangeNotifier {
   // ── Remote Config ──────────────────────────────────────────────────────────
   getShowAdsFromRemoteConfig() {
     if (remoteConfig != null) {
-      SHOW_ADS = remoteConfig!.getBool("SHOW_ADS");
+      _remoteShowAds = remoteConfig!.getBool("SHOW_ADS");
       show_remote_paywall = remoteConfig!.getBool("show_remote_paywall");
     }
-    print("MyLog SHOW_ADS getShowAdsFromRemoteConfig = $SHOW_ADS");
+    debugPrint("MyLog SHOW_ADS getShowAdsFromRemoteConfig = $SHOW_ADS");
   }
 
   /// Fetches Remote Config in the background for the values that are still
@@ -861,7 +1000,7 @@ class AdsProvider extends ChangeNotifier {
     try {
       remoteConfig = await setupRemoteConfig();
       if (remoteConfig == null) {
-        print(
+        debugPrint(
             "MyLog remote config was null — loading cached chabbi/credits/SHOW_ADS");
         await _loadCachedChabbiAndCredits();
         notifyListeners();
@@ -871,13 +1010,22 @@ class AdsProvider extends ChangeNotifier {
       getShowAdsFromRemoteConfig();
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_kShowAds, SHOW_ADS);
+      await prefs.setBool(_kShowAds, _remoteShowAds);
+
+      // ── Ad unit IDs + placement / frequency rules ──────────────────────
+      await _applyRemoteAdSettings(prefs);
+
+      // ── Store screen: which tab opens first ─────────────────────────────
+      RemoteConfigService.showCreditsScreenFirst = remoteConfig!
+          .getBool(RemoteConfigService.showCreditsScreenFirstKey);
+      await prefs.setBool(
+          _kShowCreditsFirst, RemoteConfigService.showCreditsScreenFirst);
 
       // ── OpenAI key (chabbi) ────────────────────────────────────────────
       final chabbi = remoteConfig!.getString('chabbi');
       if (chabbi.isNotEmpty) {
         await prefs.setString(_kChabbi, chabbi);
-        print("MyLog chabbi fetched and cached from Remote Config");
+        debugPrint("MyLog chabbi fetched and cached from Remote Config");
       }
 
       // ── Credits per subscription cycle ──────────────────────────────────
@@ -893,11 +1041,11 @@ class AdsProvider extends ChangeNotifier {
       if (yearlyCredits > 0) {
         await prefs.setInt(_kYearlyCredits, yearlyCredits);
       }
-      print(
+      debugPrint(
           "MyLog Remote Config (background) applied: SHOW_ADS=$SHOW_ADS show_remote_paywall=$show_remote_paywall w=$weeklyCredits m=$monthlyCredits y=$yearlyCredits");
       notifyListeners();
     } catch (e) {
-      print("MyLog Remote Config background fetch ERROR = $e");
+      debugPrint("MyLog Remote Config background fetch ERROR = $e");
       await _loadCachedChabbiAndCredits();
       notifyListeners();
     }
@@ -908,8 +1056,8 @@ class AdsProvider extends ChangeNotifier {
   /// RemoteConfigService's own cached-value + AppConstants defaults.
   Future<void> _loadCachedChabbiAndCredits() async {
     final prefs = await SharedPreferences.getInstance();
-    SHOW_ADS = prefs.getBool(_kShowAds) ?? SHOW_ADS;
-    print("MyLog Loaded cached SHOW_ADS from SharedPreferences (offline)");
+    _remoteShowAds = prefs.getBool(_kShowAds) ?? _remoteShowAds;
+    debugPrint("MyLog Loaded cached SHOW_ADS from SharedPreferences (offline)");
   }
 
   Future<FirebaseRemoteConfig> setupRemoteConfig() async {
@@ -917,19 +1065,32 @@ class AdsProvider extends ChangeNotifier {
     await remoteConfig.setConfigSettings(
       RemoteConfigSettings(
         fetchTimeout: const Duration(seconds: 5),
-        minimumFetchInterval: const Duration(seconds: 30),
+        // 30 s in debug for quick testing; 1 h in release (avoids fetch
+        // throttling and keeps usage inside Remote Config's free tier).
+        minimumFetchInterval:
+            kReleaseMode ? const Duration(hours: 1) : const Duration(seconds: 30),
       ),
     );
+    // In-app defaults = the bundled values, so getString() never returns ''.
+    await remoteConfig.setDefaults(const {
+      _rcRealAds: _kLocalRealAdsJson,
+      _rcAdsConfig: _kLocalAdsConfigJson,
+      'SHOW_ADS': true,
+      'show_remote_paywall': false,
+      RemoteConfigService.showCreditsScreenFirstKey:
+          RemoteConfigService.showCreditsScreenFirstDefault,
+    });
     try {
       await remoteConfig.fetchAndActivate();
     } catch (e) {
-      print("MyLog Remote Config fetch failed: $e");
+      debugPrint("MyLog Remote Config fetch failed: $e");
     }
     return remoteConfig;
   }
 
   // ── Main ad widget dispatcher ─────────────────────────────────────────────
   Widget getAdWidget(int type) {
+    if (!SHOW_ADS) return const SizedBox();
     final context = navigatorKey.currentContext!;
     final double width =
         MediaQuery.of(context).size.width.truncate().toDouble();
@@ -951,7 +1112,7 @@ class AdsProvider extends ChangeNotifier {
     } else if (type == MEDIUM_NATIVE_AD) {
       return getMediumNativeAdWidget(context, width, false, false);
     } else {
-      print("MyLog SizedBox returned in getAdWidget (NO_AD type=$type)");
+      debugPrint("MyLog SizedBox returned in getAdWidget (NO_AD type=$type)");
       return const SizedBox();
     }
   }
@@ -1070,6 +1231,12 @@ class AppOpenAdManager {
 
   AppOpenAdManager(this.id);
 
+  void dispose() {
+    _appOpenAd?.dispose();
+    _appOpenAd = null;
+    appGoneInBackGround = false;
+  }
+
   void loadAndShowApOpenAd(Function? functionToCall, {String? adID}) {
     if (!AdsProvider.SHOW_ADS) {
       if (functionToCall != null) functionToCall();
@@ -1098,12 +1265,12 @@ class AppOpenAdManager {
         request: const AdRequest(),
         adLoadCallback: AppOpenAdLoadCallback(
           onAdLoaded: (ad) {
-            print("MyLog _appOpenAd loaded");
+            debugPrint("MyLog _appOpenAd loaded");
             _appOpenAd = ad;
             if (showAdAfterLoading) showAppOpenAdIfAvailable(functionToCall);
           },
           onAdFailedToLoad: (error) {
-            print("MyLog _appOpenAd error : $error");
+            debugPrint("MyLog _appOpenAd error : $error");
             appGoneInBackGround = false;
             _appOpenAd = null;
             if (showAdAfterLoading && functionToCall != null) functionToCall();
@@ -1134,7 +1301,7 @@ class AppOpenAdManager {
         appGoneInBackGround = false;
       }
     } catch (e) {
-      print("MyLog AppOpenAd show ERROR: $e");
+      debugPrint("MyLog AppOpenAd show ERROR: $e");
     }
   }
 }
@@ -1183,6 +1350,14 @@ class ConsentManager {
     return await ConsentInformation.instance.canRequestAds();
   }
 
+  /// True when the user is in a region where UMP requires a permanent
+  /// "Privacy options" entry point (EEA / UK / Switzerland).
+  static Future<bool> isPrivacyOptionsRequired() async {
+    return await ConsentInformation.instance
+            .getPrivacyOptionsRequirementStatus() ==
+        PrivacyOptionsRequirementStatus.required;
+  }
+
   static Future<void> showPrivacyOptionsForm() async {
     final completer = Completer<void>();
     ConsentForm.showPrivacyOptionsForm((FormError? formError) {
@@ -1224,16 +1399,37 @@ class _AppLifecycleReactorState extends State<AppLifecycleReactor>
     super.dispose();
   }
 
+  // App-open ads are shown on return to the app ONLY after a long absence.
+  // Short trips out of the app (gallery / camera picker, share sheet, Play
+  // billing, an ad's landing page, notification shade) must never trigger
+  // one — those were a major source of accidental clicks.
+  static const Duration _minBackgroundTime = Duration(minutes: 30);
+  static const Duration _minGapBetweenAppOpenAds = Duration(hours: 1);
+  static DateTime? _hiddenAt;
+  static DateTime? _lastAppOpenShownAt;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      if (AdsProvider.SHOW_ADS) {
-        AdsProvider.getProvider().appOpenAdManager?.loadAndShowApOpenAd(null);
-      } else {
-        AdsProvider.getProvider().appOpenAdManager?.appGoneInBackGround = false;
-      }
-    } else if (state == AppLifecycleState.hidden) {
-      AdsProvider.getProvider().appOpenAdManager?.appGoneInBackGround = true;
+    final manager = AdsProvider.getProvider().appOpenAdManager;
+    if (state == AppLifecycleState.hidden) {
+      _hiddenAt = DateTime.now();
+      manager?.appGoneInBackGround = true;
+      return;
+    }
+    if (state != AppLifecycleState.resumed) return;
+
+    final now = DateTime.now();
+    final longAbsence = _hiddenAt != null &&
+        now.difference(_hiddenAt!) >= _minBackgroundTime;
+    final capOk = _lastAppOpenShownAt == null ||
+        now.difference(_lastAppOpenShownAt!) >= _minGapBetweenAppOpenAds;
+    _hiddenAt = null;
+
+    if (AdsProvider.SHOW_ADS && longAbsence && capOk) {
+      _lastAppOpenShownAt = now;
+      manager?.loadAndShowApOpenAd(null);
+    } else {
+      manager?.appGoneInBackGround = false;
     }
   }
 

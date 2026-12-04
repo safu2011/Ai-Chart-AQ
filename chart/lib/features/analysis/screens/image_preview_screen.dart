@@ -12,6 +12,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../widgets/shared_widgets.dart';
 import '../../providers.dart';
 import 'analysis_result_screen.dart';
+import '../../../services/analytics_service.dart';
 
 enum _DrawTool { none, pen, line, rect, crop }
 
@@ -35,6 +36,12 @@ class ImagePreviewScreen extends StatefulWidget {
 
 class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
   final GlobalKey _repaintKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    AnalyticsService.instance.logScreen('image_preview');
+  }
 
   _DrawTool _selectedTool = _DrawTool.none;
   Color _drawColor = AppColors.emerald;
@@ -146,6 +153,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     await croppedFile.writeAsBytes(croppedBytes);
 
     if (!mounted) return;
+    AnalyticsService.instance.logEvent('image_cropped');
     // Replace the image and reset crop state
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
@@ -177,6 +185,10 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
       fileToAnalyze = widget.imageFile;
     }
 
+    AnalyticsService.instance.logEvent('image_preview_confirm', {
+      'annotated': _strokes.isNotEmpty,
+      'source': AnalyticsService.instance.currentImageSource,
+    });
     context.read<AnalysisProvider>().reset();
     Navigator.of(context).push(
       MaterialPageRoute(

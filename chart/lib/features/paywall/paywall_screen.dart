@@ -8,18 +8,22 @@ import '../../widgets/shared_widgets.dart';
 import '../providers.dart';
 import '../../services/subscription_service.dart';
 import '../../services/remote_config_service.dart';
-import '../../providers/ads_provider.dart';
-import '../../main.dart';
-class PaywallScreen extends StatefulWidget {
-  final bool isModal;
-  const PaywallScreen({super.key, this.isModal = false});
+import '../../services/analytics_service.dart';
+
+/// "Subscription" tab of the merged StoreScreen (Pro plans, restore).
+class SubscriptionTab extends StatefulWidget {
+  const SubscriptionTab({super.key});
 
   @override
-  State<PaywallScreen> createState() => _PaywallScreenState();
+  State<SubscriptionTab> createState() => _SubscriptionTabState();
 }
 
-class _PaywallScreenState extends State<PaywallScreen>
-    with SingleTickerProviderStateMixin {
+class _SubscriptionTabState extends State<SubscriptionTab>
+    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
+  // Keep the loaded offerings / selection when switching tabs.
+  @override
+  bool get wantKeepAlive => true;
+
   late final AnimationController _animCtrl;
   late final Animation<double> _fadeAnim;
 
@@ -69,38 +73,19 @@ class _PaywallScreenState extends State<PaywallScreen>
   @override
   void dispose() {
     _animCtrl.dispose();
-    // When the subscription screen is closed and the user is still not
-    // premium/subscribed, show an interstitial ad every time — no counter or
-    // timer checks apply here.
-    final ctx = navigatorKey.currentContext;
-    if (ctx != null) {
-      final isPro = ctx.read<SubscriptionProvider>().isPro;
-      if (!isPro) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          AdsProvider.getProvider().loadAndShowInterstitialAd(
-            () {},
-            showAdWithoutCounterCheck: true,
-          );
-        });
-      }
-    }
+    // No interstitial on closing the paywall any more (it fired right after
+    // the user's tap and drove accidental clicks).
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final sub     = context.watch<SubscriptionProvider>();
     final isDark  = context.watch<ThemeProvider>().isDark;
     final gold    = AppTheme.gold(context);
-    final bg      = AppTheme.bgColor(context);
 
-    return Scaffold(
-      backgroundColor: bg,
-      appBar: AppTopBar(
-        title: 'Pro Subscription',
-        showBack: !sub.isLoading,
-      ),
-      body: sub.isLoading && sub.offerings == null
+    return sub.isLoading && sub.offerings == null
           ? const Center(child: CircularProgressIndicator(color: AppColors.gold))
           : FadeTransition(
         opacity: _fadeAnim,
@@ -124,8 +109,7 @@ class _PaywallScreenState extends State<PaywallScreen>
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 
   // ── Plan Cards ────────────────────────────────────────────────────────────
@@ -183,7 +167,10 @@ class _PaywallScreenState extends State<PaywallScreen>
             isLoading: sub.isLoading,
             gold: gold,
             isDark: isDark,
-            onSelect: (id) => setState(() => _selectedPlanId = id),
+            onSelect: (id) {
+              AnalyticsService.instance.paywallPlanSelected(id);
+              setState(() => _selectedPlanId = id);
+            },
             onSubscribe: () => _subscribe(ctx, sub, pkgWeekly),
           ),
         const SizedBox(height: Insets.sm),
@@ -205,7 +192,10 @@ class _PaywallScreenState extends State<PaywallScreen>
             gold: gold,
             isDark: isDark,
             badge: 'POPULAR',
-            onSelect: (id) => setState(() => _selectedPlanId = id),
+            onSelect: (id) {
+              AnalyticsService.instance.paywallPlanSelected(id);
+              setState(() => _selectedPlanId = id);
+            },
             onSubscribe: () => _subscribe(ctx, sub, pkgMonthly),
           ),
         const SizedBox(height: Insets.sm),
@@ -227,7 +217,10 @@ class _PaywallScreenState extends State<PaywallScreen>
             gold: gold,
             isDark: isDark,
             badge: yearlySavingsLabel ?? 'BEST VALUE',
-            onSelect: (id) => setState(() => _selectedPlanId = id),
+            onSelect: (id) {
+              AnalyticsService.instance.paywallPlanSelected(id);
+              setState(() => _selectedPlanId = id);
+            },
             onSubscribe: () => _subscribe(ctx, sub, pkgYearly),
           ),
       ],
@@ -254,9 +247,11 @@ class _PaywallScreenState extends State<PaywallScreen>
 
   Widget _buildFootnote(BuildContext ctx) {
     return Text(
-      'Subscriptions auto-renew. Cancel anytime via the Play Store / App Store. '
-          '1 analysis = ${AppConstants.creditsPerAnalysis} credits '
-          '(${AppConstants.creditsPerAnalysis} API hits). Secure payment via Google Play / App Store.',
+      'Subscriptions auto-renew until cancelled. Cancel anytime in Google Play '
+          '(Subscriptions). Each completed analysis uses '
+          '${AppConstants.creditsPerAnalysis} credit; failed analyses are not '
+          'charged. Unused credits do not carry over to the next billing cycle. '
+          'Payment is handled securely by Google Play.',
       style: TextStyle(fontSize: 10, color: AppTheme.textMuted(ctx), height: 1.5),
       textAlign: TextAlign.center,
     );
@@ -402,7 +397,7 @@ class _HeroHeader extends StatelessWidget {
             children: const [
               _FeatureBenefit(icon: Icons.bolt_rounded,label: 'Instant AI Analysis'),
               _FeatureBenefit(icon: Icons.history_rounded,label: 'Full History'),
-              _FeatureBenefit(icon: Icons.notifications_none_rounded,label: 'Price Alerts'),
+              _FeatureBenefit(icon: Icons.autorenew_rounded,label: 'Credit Refills'),
               _FeatureBenefit(icon: Icons.block_rounded,label: 'Ad-Free'),
             ],
           ),
@@ -775,7 +770,6 @@ class _FeatureList extends StatelessWidget {
       (Icons.swap_vert_rounded,         'Upgrade or downgrade anytime'),
       (Icons.cancel_outlined,           'Cancel anytime — no lock-in'),
       (Icons.history_rounded,           'Full analysis history'),
-      (Icons.notifications_none_rounded,'Unlimited price alerts'),
       (Icons.block_rounded,             'Ad-free experience'),
     ];
 

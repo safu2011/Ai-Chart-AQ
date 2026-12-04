@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:in_app_review/in_app_review.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -74,13 +75,38 @@ class RatingService {
     await prefs.setBool(_kHasRated, true);
   }
 
-  /// Open the Play Store (or browser fallback) to the app's rating page.
+  /// Automatic prompt after completed tasks: Google Play's in-app review
+  /// sheet (the user rates without leaving the app). Google decides whether
+  /// the sheet actually appears (quota-limited), so this never nags.
+  /// Returns false when the in-app review API is unavailable.
+  Future<bool> requestInAppReview() async {
+    try {
+      final review = InAppReview.instance;
+      if (await review.isAvailable()) {
+        await review.requestReview();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// User-initiated "Rate us": open the Play Store listing.
   Future<void> openPlayStore() async {
-    if (await canLaunchUrl(_playStoreUri)) {
-      await launchUrl(_playStoreUri, mode: LaunchMode.externalApplication);
-    } else {
-      await launchUrl(_playStoreFallbackUri,
-          mode: LaunchMode.externalApplication);
+    try {
+      await InAppReview.instance.openStoreListing();
+    } catch (_) {
+      // Fallback (e.g. Play Store missing): market:// then the web listing.
+      try {
+        final ok = await launchUrl(_playStoreUri,
+            mode: LaunchMode.externalApplication);
+        if (!ok) {
+          await launchUrl(_playStoreFallbackUri,
+              mode: LaunchMode.externalApplication);
+        }
+      } catch (_) {
+        await launchUrl(_playStoreFallbackUri,
+            mode: LaunchMode.externalApplication);
+      }
     }
     await markRated();
   }

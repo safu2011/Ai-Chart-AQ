@@ -8,6 +8,7 @@ import '../../../services/alerts_service.dart';
 import '../../../widgets/shared_widgets.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
+import '../../../services/analytics_service.dart';
 
 class AlertsScreen extends StatefulWidget {
   const AlertsScreen({super.key});
@@ -25,6 +26,7 @@ class _AlertsScreenState extends State<AlertsScreen>
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('alerts');
     _tabCtrl = TabController(length: 2, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -35,9 +37,10 @@ class _AlertsScreenState extends State<AlertsScreen>
         });
       }
       bool result = await AlertsService.instance.requestPermission();
-      print("Permission granted = $result");
+      debugPrint("Permission granted = $result");
       result = await AlertsService.instance.isNotificationPermissionGranted();
-      print("Permission granted 2 = $result");
+      debugPrint("Permission granted 2 = $result");
+      AnalyticsService.instance.notificationPermission(result);
 
       if (mounted){
         context.read<AlertsProvider>().checkAlerts();

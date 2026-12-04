@@ -13,6 +13,21 @@ class RemoteConfigService {
   RemoteConfigService._();
   static final RemoteConfigService instance = RemoteConfigService._();
 
+  /// Remote Config key: which tab the merged Store screen opens on.
+  /// true  → "Credits" tab pre-selected
+  /// false → "Subscription" tab pre-selected
+  static const String showCreditsScreenFirstKey = 'showCreditsScreenFirst';
+
+  /// Default used until Remote Config has been fetched once (also set as the
+  /// Remote Config in-app default). Credits first: credit packs are what
+  /// currently sell.
+  static const bool showCreditsScreenFirstDefault = true;
+
+  /// Current value, readable synchronously when the Store screen opens.
+  /// Loaded from the SharedPreferences cache at startup and refreshed after
+  /// each Remote Config fetch (see AdsProvider).
+  static bool showCreditsScreenFirst = showCreditsScreenFirstDefault;
+
   /// Returns the OpenAI API key (chabbi).
   /// Priority: SharedPreferences cache → AppConstants.chabbi (compile-time fallback).
   Future<String> getChabbi(String fallback) async {

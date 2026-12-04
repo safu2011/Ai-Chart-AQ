@@ -27,13 +27,20 @@ android {
         applicationId = "com.aq.aichartanalyzer.cryptosignals"
         minSdk = flutter.minSdkVersion
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.1.3"
+        versionCode = 14
+        versionName = "1.1.4"
     }
 
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("debug")
+            // R8: shrink, optimise and obfuscate (Play vitals recommendation —
+            // lower memory use and smaller download). Upload the generated
+            // build/app/outputs/mapping/release/mapping.txt to Play Console
+            // (App bundle explorer → Downloads → ReTrace mapping file) — Play
+            // picks it up automatically from the .aab when built with AGP.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

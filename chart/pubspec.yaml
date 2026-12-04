@@ -37,6 +37,7 @@ dependencies:
   package_info_plus: ^8.1.2
   permission_handler: ^11.3.1
   url_launcher: ^6.3.0
+  in_app_review: ^2.0.9               # Google Play in-app review dialog
 
   # ── Monetization ─────────────────────────────────────────────────────────────
   # IAP / Subscriptions
@@ -48,13 +49,17 @@ dependencies:
   # Notifications (price alerts)
   flutter_local_notifications: ^17.2.4
 
+  # Background price-alert checks (runs while the app is closed)
+  workmanager: '>=0.6.0 <1.0.0'
+
   # Timezone support for scheduled notifications
   timezone: ^0.9.4
 
   # ── Firebase ──────────────────────────────────────────────────────────────────
   firebase_core: ^3.0.0
   firebase_remote_config: ^5.0.0
-  firebase_analytics: ^11.6.0          # Purchase events -> Google Ads (tROAS)
+  firebase_analytics: ^11.6.0          # Funnels, screens, feature usage
+  firebase_crashlytics: ^4.0.0         # Flutter (Dart) crash + error reporting
 
 dev_dependencies:
   flutter_test:

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/rating_service.dart';
+import '../../services/analytics_service.dart';
 
 /// Shows a lightweight in-app rating prompt.
 ///
@@ -20,6 +21,14 @@ class RatingDialogHelper {
     if (!shouldShow) return;
 
     await RatingService.instance.markPromptShown();
+
+    // Prefer Google Play's native in-app review sheet; fall back to our own
+    // dialog only when the API isn't available on the device.
+    if (await RatingService.instance.requestInAppReview()) {
+      AnalyticsService.instance.ratePromptShown('in_app_review');
+      return;
+    }
+    AnalyticsService.instance.ratePromptShown('dialog');
 
     if (!context.mounted) return;
     await showDialog<void>(

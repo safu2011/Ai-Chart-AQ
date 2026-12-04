@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -86,18 +87,16 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
   /// falling back to the compile-time [AppConstants.chabbi] when offline.
   Future<ChartAnalysis> analyzeChart(File imageFile) async {
     final apiKey = await RemoteConfigService.instance.getChabbi(AppConstants.chabbi);
-    print('API Key prefix: ${apiKey.length >= 10 ? apiKey.substring(0, 10) : apiKey}...');
-    print('API Key length: ${apiKey.length}');
     if (apiKey.isEmpty || apiKey == 'YOUR_API_KEY_HERE') {
-      throw Exception(
-        'OpenAI API key is not configured. '
-        'Set the "chabbi" key in Firebase Remote Config.',
-      );
+      // Internal configuration problem — never shown verbatim to users.
+      throw const AnalysisServiceUnavailable();
     }
 
     final mimeType = _mimeFromPath(imageFile.path);
     final bytes = await imageFile.readAsBytes();
-    final base64Image = base64Encode(bytes);
+    // Base64-encoding a multi-MB screenshot on the UI isolate caused jank and
+    // contributed to ANRs — do it on a background isolate.
+    final base64Image = await compute(base64Encode, bytes);
     final dataUrl = 'data:$mimeType;base64,$base64Image';
 
     final response = await _dio.post(
@@ -111,6 +110,9 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
       data: {
         'model': AppConstants.openAiModel,
         'max_tokens': 2000,
+        // Forces a syntactically valid JSON object so a paid API call is
+        // never wasted on an unparseable reply.
+        'response_format': {'type': 'json_object'},
         'messages': [
           {
             'role': 'user',
@@ -126,8 +128,7 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
       },
     );
 
-    print("Error = response.statusCode = ${response.statusCode}");
-    print("Error = response.data = ${response.data}");
+    debugPrint("MyLog OpenAI status = ${response.statusCode}");
     if (response.statusCode == 200) {
       final data = response.data as Map<String, dynamic>;
 
@@ -165,7 +166,7 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
   static void _logUsageAndCost(Map<String, dynamic> data) {
     final usage = data['usage'];
     if (usage is! Map) {
-      print('MyLog Token usage unavailable: no "usage" field in OpenAI response');
+      debugPrint('MyLog Token usage unavailable: no "usage" field in OpenAI response');
       return;
     }
     final int promptTokens = (usage['prompt_tokens'] as num?)?.toInt() ?? 0;
@@ -186,10 +187,10 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
         completionTokens / 1e6 * AppConstants.openAiOutputPricePer1M;
     final double totalCost = inputCost + cachedCost + outputCost;
 
-    print('MyLog Chart analysis token usage [${AppConstants.openAiModel}] -> '
+    debugPrint('MyLog Chart analysis token usage [${AppConstants.openAiModel}] -> '
         'input(prompt+image)=$promptTokens (cached=$cachedTokens), '
         'output=$completionTokens, total=$totalTokens');
-    print('MyLog Chart analysis API hit cost -> '
+    debugPrint('MyLog Chart analysis API hit cost -> '
         'input=\$${inputCost.toStringAsFixed(6)} + '
         'cached=\$${cachedCost.toStringAsFixed(6)} + '
         'output=\$${outputCost.toStringAsFixed(6)} = '
@@ -205,27 +206,42 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
       }
       final status = error.response?.statusCode;
 
-      if (status == 401) {
-        return 'Invalid API key. Please check the configured OpenAI key.';
+      if (status == 401 || status == 403) {
+        return 'The analysis service is temporarily unavailable. '
+            'Please try again later. You have not been charged.';
       }
       if (status == 429) {
         return 'Rate limit exceeded. Please wait a moment and try again.';
       }
-      if (status == 500) {
-        return 'OpenAI server error. Please try again in a moment.';
+      if (status != null && status >= 500) {
+        return 'The analysis service is busy. Please try again in a moment. '
+            'You have not been charged.';
       }
       if (status == 413) {
         return 'Image is too large. Please use a smaller or compressed image.';
       }
-      return 'API error ($status). Please try again.';
+      return 'Something went wrong while analysing your chart. '
+          'Please try again. You have not been charged.';
     }
     if (error is SocketException) {
       return 'No internet connection. Please check your network.';
     }
-    if (error is Exception) {
-      final msg = error.toString().replaceFirst('Exception: ', '');
-      return msg;
+    if (error is AnalysisServiceUnavailable) {
+      return 'The analysis service is temporarily unavailable. '
+          'Please try again later. You have not been charged.';
+    }
+    if (error is FormatException) {
+      return 'We could not read the analysis result. Please try again. '
+          'You have not been charged.';
     }
     return 'An unexpected error occurred. Please try again.';
   }
+}
+
+/// Thrown when the analysis backend is not configured / not reachable for a
+/// reason the user cannot fix (e.g. missing or revoked API key).
+class AnalysisServiceUnavailable implements Exception {
+  const AnalysisServiceUnavailable();
+  @override
+  String toString() => 'AnalysisServiceUnavailable';
 }

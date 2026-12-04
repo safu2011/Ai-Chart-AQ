@@ -13,6 +13,7 @@ import '../../analysis/screens/analysis_result_screen.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import 'annotated_candle_chart.dart';
+import '../../../services/analytics_service.dart';
 
 
 class LiveChartScreen extends StatefulWidget {
@@ -34,6 +35,7 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('live_chart');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<LiveChartProvider>().fetchData();
 

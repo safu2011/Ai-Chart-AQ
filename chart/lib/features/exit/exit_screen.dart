@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../providers/ads_provider.dart';
 import '../../features/providers.dart';
 import '../../services/rating_service.dart';
+import '../../services/analytics_service.dart';
 
 class ExitScreen extends StatefulWidget {
   const ExitScreen({super.key});
@@ -29,6 +29,7 @@ class _ExitScreenState extends State<ExitScreen>
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('exit');
     _ctrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 500));
     _fadeAnim =
@@ -66,11 +67,10 @@ class _ExitScreenState extends State<ExitScreen>
   }
 
   void _exitApp() {
-    if (Platform.isAndroid) {
-      SystemNavigator.pop();
-    } else {
-      exit(0);
-    }
+    AnalyticsService.instance.exitConfirmed();
+    // Let the OS close the activity normally; exit(0) kills the process and
+    // is discouraged on Android (and not allowed on iOS).
+    SystemNavigator.pop();
   }
 
   // ── Build ──────────────────────────────────────────────────────────────────

@@ -11,10 +11,13 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../models/chart_analysis.dart';
 import '../../../widgets/shared_widgets.dart';
-import '../../iap/credit_packs_screen.dart';
+import '../../store/store_screen.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import '../../rating/rating_dialog.dart';
+import '../../../core/navigation/ad_navigator_observer.dart';
+import '../report_ai_result.dart';
+import '../../../services/analytics_service.dart';
 
 class AnalysisResultScreen extends StatefulWidget {
   final File imageFile;
@@ -30,6 +33,7 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.instance.logScreen('analysis_result');
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final subProv = context.read<SubscriptionProvider>();
 
@@ -76,6 +80,13 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
         actions: (state is AnalysisSuccess &&
                 !(state as AnalysisSuccess).result.isInvalidImage)
             ? [
+                IconButton(
+                  tooltip: 'Report this result',
+                  icon: const Icon(Icons.flag_outlined,
+                      color: AppColors.textSecondary, size: 20),
+                  onPressed: () => ReportAiResult.show(
+                      context, (state as AnalysisSuccess).result),
+                ),
                 IconButton(
                   icon: const Icon(Icons.share_outlined,
                       color: AppColors.textSecondary, size: 20),
@@ -167,7 +178,9 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
               label: 'Buy Credits',
               onTap: () async {
                 await Navigator.of(context).push<bool>(
-                  MaterialPageRoute(builder: (_) => const CreditPacksScreen()),
+                  MaterialPageRoute(
+          settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
+          builder: (_) => const StoreScreen(source: 'analysis_no_credits')),
                 );
                 if (!mounted) return;
                 final subProv = context.read<SubscriptionProvider>();
@@ -240,7 +253,9 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
                       );
                 } else if (mounted) {
                   await Navigator.of(context).push<bool>(
-                    MaterialPageRoute(builder: (_) => const CreditPacksScreen()),
+                    MaterialPageRoute(
+          settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
+          builder: (_) => const StoreScreen(source: 'analysis_result')),
                   );
                   if (!mounted) return;
                   // Same as before: if they still have no credits, go home.
@@ -305,6 +320,15 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
           _buildActions(result),
           const SizedBox(height: Insets.md),
           _buildFooterDisclaimer(),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => ReportAiResult.show(context, result),
+              icon: const Icon(Icons.flag_outlined, size: 16),
+              label: const Text('Report this result',
+                  style: TextStyle(fontSize: 12)),
+            ),
+          ),
           const SizedBox(height: Insets.xl),
         ],
       ),
@@ -446,6 +470,7 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
   }
 
   void _share(ChartAnalysis result) {
+    AnalyticsService.instance.resultShare();
     // Strip any disclaimer already embedded in rawMarkdown to avoid duplication
     final cleanRaw = result.rawMarkdown
         .replaceAll(AppConstants.disclaimer, '')
