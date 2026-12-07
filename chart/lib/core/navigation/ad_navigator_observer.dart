@@ -5,16 +5,19 @@ import '../../providers/ads_provider.dart';
 
 /// Feeds screen changes into the interstitial frequency counter.
 ///
-/// To keep ads at natural break points (and to cut accidental clicks):
-///   - only FORWARD navigation (push / replace) counts — going back never
-///     triggers an interstitial,
-///   - opening a purchase screen (paywall / credit packs) never triggers one,
-///   - AdsProvider still enforces the counter limit (5 screen changes), the
-///     120-second minimum gap, the per-session cap and the click cap.
-///   - Pro users never get ads (AdsProvider.SHOW_ADS is false for them).
+/// EVERY full-screen navigation counts, forward (push / replace) AND
+/// backward (pop). AdsProvider shows an interstitial on every 3rd one
+/// (`userInteractionCounterLimit` in the Remote Config "Ads_configuration"),
+/// subject to its minimum gap (`interstital_timer_in_seconds`), the
+/// per-session cap and the click cap. Pro users never get ads
+/// (AdsProvider.SHOW_ADS is false for them).
 ///
-/// Only full-screen page routes are counted. Dialogs, bottom sheets and menus
-/// (PopupRoutes) are ignored, as is the very first route (splash).
+/// Never counted (and never a trigger):
+///   - the purchase screens (paywall / credit packs) and the exit screen,
+///     in either direction,
+///   - dialogs, bottom sheets and menus (PopupRoutes),
+///   - non-opaque overlay pages (e.g. the fullscreen chart),
+///   - the very first route (splash).
 class AdNavigatorObserver extends NavigatorObserver {
   /// Route names given to routes that open the merged StoreScreen
   /// (Credits + Subscription tabs). Both are kept for existing call sites.
@@ -22,23 +25,37 @@ class AdNavigatorObserver extends NavigatorObserver {
 
   static const String creditPacksRouteName = '/credit-packs';
 
+  /// The "are you sure you want to exit" screen.
+  static const String exitRouteName = '/exit';
+
   static const Set<String> _noAdRoutes = {
     paywallRouteName,
     creditPacksRouteName,
+    exitRouteName,
   };
+
+  static bool _countable(Route<dynamic>? r) =>
+      r is PageRoute && r.opaque && !_noAdRoutes.contains(r.settings.name);
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     if (previousRoute == null) return; // initial route (splash)
-    if (route is! PageRoute) return;
-    if (_noAdRoutes.contains(route.settings.name)) return;
+    if (!_countable(route)) return;
     _checkAd();
   }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    if (oldRoute == null || newRoute is! PageRoute) return;
-    if (_noAdRoutes.contains(newRoute.settings.name)) return;
+    if (oldRoute == null || !_countable(newRoute)) return;
+    _checkAd();
+  }
+
+  /// Going back counts too. The route being closed decides: leaving a
+  /// purchase / exit screen never triggers an ad.
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null) return;
+    if (!_countable(route)) return;
     _checkAd();
   }
 

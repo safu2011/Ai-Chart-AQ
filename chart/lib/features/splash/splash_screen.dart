@@ -57,7 +57,7 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('splash');
+    AnalyticsService.instance.logScreen('splash', context);
 
     _logoCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 900));
@@ -79,7 +79,7 @@ class _SplashScreenState extends State<SplashScreen>
         CurvedAnimation(parent: _taglineCtrl, curve: Curves.easeOutCubic));
 
     _progressCtrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 6500));
+        vsync: this, duration: const Duration(milliseconds: 1600));
 
     _buttonCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 500));
@@ -102,20 +102,21 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _runSequence() async {
-    await Future.delayed(const Duration(milliseconds: 200));
+    // Short intro (~2 s). The old sequence forced a 7 s wait plus a blocking
+    // dialog on every launch, which is the likely first-session drop-off
+    // point. The disclaimer is now shown inline (bottom of this screen) and
+    // the button appears as soon as the intro animation finishes.
+    await Future.delayed(const Duration(milliseconds: 150));
     _logoCtrl.forward();
 
-    await Future.delayed(const Duration(milliseconds: 600));
+    await Future.delayed(const Duration(milliseconds: 350));
     _barsCtrl.forward();
 
-    await Future.delayed(const Duration(milliseconds: 500));
+    await Future.delayed(const Duration(milliseconds: 300));
     _taglineCtrl.forward();
     _progressCtrl.forward();
 
-    // After 7 seconds total, show disclaimer then the button
-    await Future.delayed(const Duration(milliseconds: 6000));
-    if (!mounted) return;
-    await _showDisclaimerIfNeeded();
+    await Future.delayed(const Duration(milliseconds: 1300));
     if (!mounted) return;
     setState(() => _showProceed = true);
     _buttonCtrl.forward();
@@ -534,7 +535,7 @@ class _SplashScreenState extends State<SplashScreen>
             child: FadeTransition(
               opacity: _taglineFade,
               child: Text(
-                'AI-generated analysis is for educational purposes only.',
+                AppConstants.startupDisclaimer,
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, color: textSecondary),
               ),

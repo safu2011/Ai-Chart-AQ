@@ -18,10 +18,17 @@ import '../../rating/rating_dialog.dart';
 import '../../../core/navigation/ad_navigator_observer.dart';
 import '../report_ai_result.dart';
 import '../../../services/analytics_service.dart';
+import '../../../services/report_export_service.dart';
+import '../../../widgets/analysis_feedback.dart';
+import '../../../widgets/earn_credit_card.dart';
 
 class AnalysisResultScreen extends StatefulWidget {
   final File imageFile;
-  const AnalysisResultScreen({super.key, required this.imageFile});
+
+  /// Extra timeframe images (multi-timeframe analysis, 1 credit each).
+  final List<File> extraImages;
+  const AnalysisResultScreen(
+      {super.key, required this.imageFile, this.extraImages = const []});
 
   @override
   State<AnalysisResultScreen> createState() => _AnalysisResultScreenState();
@@ -33,7 +40,7 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('analysis_result');
+    AnalyticsService.instance.logScreen('analysis_result', context);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final subProv = context.read<SubscriptionProvider>();
 
@@ -65,6 +72,8 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
         widget.imageFile,
         canAnalyzeFn: subProv.canAnalyze,
         consumeFn: subProv.consumeCredit,
+        extraImages: widget.extraImages,
+        creditsAvailable: subProv.totalAnalysesAvailable,
       );
     });
   }
@@ -174,9 +183,34 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
               style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.5),
             ),
             const SizedBox(height: Insets.lg),
+            // Free option: watch ads to earn a credit, then retry right here.
+            const EarnCreditCard(source: 'no_credits'),
+            Builder(builder: (ctx) {
+              final sub = ctx.watch<SubscriptionProvider>();
+              if (sub.totalAnalysesAvailable <= 0) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(bottom: Insets.md),
+                child: GradientButton(
+                  label: 'Analyse now',
+                  onTap: () {
+                    ctx.read<AnalysisProvider>().analyze(
+                          widget.imageFile,
+                          canAnalyzeFn: sub.canAnalyze,
+                          consumeFn: sub.consumeCredit,
+                          extraImages: widget.extraImages,
+                          creditsAvailable: sub.totalAnalysesAvailable,
+                        );
+                  },
+                  width: 160,
+                ),
+              );
+            }),
             GradientButton(
               label: 'Buy Credits',
               onTap: () async {
+                AnalyticsService.instance.cta('result_buy_credits');
                 await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
           settings: const RouteSettings(name: AdNavigatorObserver.creditPacksRouteName),
@@ -193,6 +227,8 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
                         widget.imageFile,
                         canAnalyzeFn: subProv.canAnalyze,
                         consumeFn: subProv.consumeCredit,
+                        extraImages: widget.extraImages,
+                        creditsAvailable: subProv.totalAnalysesAvailable,
                       );
                 } else {
                   Navigator.of(context).pop();
@@ -250,6 +286,8 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
                         widget.imageFile,
                         canAnalyzeFn: subProv.canAnalyze,
                         consumeFn: subProv.consumeCredit,
+                        extraImages: widget.extraImages,
+                        creditsAvailable: subProv.totalAnalysesAvailable,
                       );
                 } else if (mounted) {
                   await Navigator.of(context).push<bool>(
@@ -318,7 +356,10 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
               color: AppColors.textSecondary, content: result.finalNotes),
           const SizedBox(height: Insets.md),
           _buildActions(result),
-          const SizedBox(height: Insets.md),
+          const SizedBox(height: Insets.sm),
+          if (!result.isInvalidImage)
+            AnalysisFeedback(assetType: result.assetType),
+          const SizedBox(height: Insets.sm),
           _buildFooterDisclaimer(),
           Align(
             alignment: Alignment.centerLeft,
@@ -365,7 +406,10 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text(result.pair,
+                Text(
+                    result.timeframe.isEmpty
+                        ? result.pair
+                        : '${result.pair} · ${result.timeframe}',
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 const SizedBox(height: 2),
                 Text(_formatDate(result.timestamp),
@@ -462,11 +506,64 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
           child: _ActionBtn(
             icon: Icons.share_rounded,
             label: 'Share',
-            onTap: () => _share(result),
+            onTap: () => _showShareOptions(result),
           ),
         ),
       ],
     );
+  }
+
+  void _showShareOptions(ChartAnalysis result) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.text_snippet_outlined),
+              title: const Text('Share as text'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _share(result);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('Share as image card'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportWith(result, 'image', ReportExportService.instance.shareCard);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf_outlined),
+              title: const Text('Export as PDF report'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportWith(result, 'pdf', ReportExportService.instance.sharePdf);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportWith(
+    ChartAnalysis result,
+    String kind,
+    Future<void> Function(BuildContext, ChartAnalysis) fn,
+  ) async {
+    AnalyticsService.instance.logEvent('result_export', {'kind': kind});
+    try {
+      await fn(context, result);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not create the export. Please try again.')),
+      );
+    }
   }
 
   void _share(ChartAnalysis result) {

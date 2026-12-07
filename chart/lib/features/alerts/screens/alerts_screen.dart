@@ -26,7 +26,7 @@ class _AlertsScreenState extends State<AlertsScreen>
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('alerts');
+    AnalyticsService.instance.logScreen('alerts', context);
     _tabCtrl = TabController(length: 2, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -291,7 +291,7 @@ class _AlertTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '\$${alert.targetPrice.toStringAsFixed(alert.targetPrice >= 1 ? 2 : 6)}',
+                    _targetText(alert),
                     style: TextStyle(
                       fontSize: 12,
                       color: isActive ? AppTheme.textSecondary(context) : AppTheme.textMuted(context),
@@ -333,6 +333,23 @@ class _AlertTile extends StatelessWidget {
     );
   }
 
+  static String _targetText(PriceAlert a) {
+    switch (a.kind) {
+      case AlertKind.price:
+        return '\$${a.targetPrice.toStringAsFixed(a.targetPrice >= 1 ? 2 : 6)}';
+      case AlertKind.rsi:
+        return 'RSI (1h) ${a.condition == AlertCondition.above ? '>' : '<'} '
+            '${a.targetPrice.toStringAsFixed(0)}';
+      case AlertKind.change24h:
+        return '24h change ${a.condition == AlertCondition.above ? '+' : '-'}'
+            '${a.targetPrice.toStringAsFixed(1)}%';
+      case AlertKind.percentFromNow:
+        return '${a.condition == AlertCondition.above ? '+' : '-'}'
+            '${a.targetPrice.toStringAsFixed(1)}% from '
+            '\$${(a.baseline ?? 0).toStringAsFixed(2)}';
+    }
+  }
+
   String _formatDate(DateTime dt) =>
       '${dt.day}/${dt.month}  ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 }
@@ -349,6 +366,7 @@ class _AddAlertSheet extends StatefulWidget {
 class _AddAlertSheetState extends State<_AddAlertSheet> {
   String _selectedPair = AppConstants.cryptoPairs.first;
   AlertCondition _condition = AlertCondition.above;
+  AlertKind _kind = AlertKind.price;
   final _priceCtrl = TextEditingController();
   bool _isSubmitting = false;
   String? _error;
@@ -357,6 +375,50 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
   void dispose() {
     _priceCtrl.dispose();
     super.dispose();
+  }
+
+  String get _aboveLabel {
+    switch (_kind) {
+      case AlertKind.price:
+        return 'Price Goes Above';
+      case AlertKind.rsi:
+        return 'RSI Rises Above';
+      default:
+        return 'Rises By';
+    }
+  }
+
+  String get _belowLabel {
+    switch (_kind) {
+      case AlertKind.price:
+        return 'Price Falls Below';
+      case AlertKind.rsi:
+        return 'RSI Falls Below';
+      default:
+        return 'Falls By';
+    }
+  }
+
+  String get _valueTitle {
+    switch (_kind) {
+      case AlertKind.price:
+        return 'Target Price (USD)';
+      case AlertKind.rsi:
+        return 'RSI Level (1h, 0-100)';
+      default:
+        return 'Percent (%)';
+    }
+  }
+
+  String get _valueHint {
+    switch (_kind) {
+      case AlertKind.price:
+        return 'e.g. 65000';
+      case AlertKind.rsi:
+        return 'e.g. 70';
+      default:
+        return 'e.g. 5';
+    }
   }
 
   @override
@@ -417,6 +479,28 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
           ),
           const SizedBox(height: Insets.md),
 
+          // Alert type
+          Text('Alert Type', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textSecondary)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final e in const {
+                AlertKind.price: 'Price',
+                AlertKind.change24h: '24h change %',
+                AlertKind.percentFromNow: '% from now',
+                AlertKind.rsi: 'RSI (1h)',
+              }.entries)
+                ChoiceChip(
+                  label: Text(e.value),
+                  selected: _kind == e.key,
+                  onSelected: (_) => setState(() => _kind = e.key),
+                ),
+            ],
+          ),
+          const SizedBox(height: Insets.md),
+
           // Condition
           Text('Condition', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textSecondary)),
           const SizedBox(height: 6),
@@ -424,7 +508,7 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
             children: [
               Expanded(
                 child: _ConditionBtn(
-                  label: 'Price Goes Above',
+                  label: _aboveLabel,
                   icon: Icons.arrow_upward_rounded,
                   color: AppTheme.emerald(context),
                   isSelected: _condition == AlertCondition.above,
@@ -434,7 +518,7 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
               const SizedBox(width: 8),
               Expanded(
                 child: _ConditionBtn(
-                  label: 'Price Falls Below',
+                  label: _belowLabel,
                   icon: Icons.arrow_downward_rounded,
                   color: AppTheme.red(context),
                   isSelected: _condition == AlertCondition.below,
@@ -446,16 +530,16 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
           const SizedBox(height: Insets.md),
 
           // Target price
-          Text('Target Price (USD)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textSecondary)),
+          Text(_valueTitle, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textSecondary)),
           const SizedBox(height: 6),
           TextField(
             controller: _priceCtrl,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             style: TextStyle(fontSize: 16, color: textPrimary, fontWeight: FontWeight.w700),
             decoration: InputDecoration(
-              hintText: 'e.g. 65000',
+              hintText: _valueHint,
               hintStyle: TextStyle(color: AppTheme.textMuted(context), fontWeight: FontWeight.w400),
-              prefixText: '\$ ',
+              prefixText: _kind == AlertKind.price ? '\$ ' : null,
               prefixStyle: TextStyle(color: gold, fontWeight: FontWeight.w700),
               filled: true,
               fillColor: cardColor,
@@ -492,7 +576,11 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
     final priceStr = _priceCtrl.text.trim();
     final price = double.tryParse(priceStr);
     if (price == null || price <= 0) {
-      setState(() => _error = 'Please enter a valid price');
+      setState(() => _error = 'Please enter a valid number');
+      return;
+    }
+    if (_kind == AlertKind.rsi && price >= 100) {
+      setState(() => _error = 'RSI level must be between 0 and 100');
       return;
     }
     setState(() { _isSubmitting = true; _error = null; });
@@ -501,6 +589,7 @@ class _AddAlertSheetState extends State<_AddAlertSheet> {
         pair: _selectedPair,
         targetPrice: price,
         condition: _condition,
+        kind: _kind,
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e) {

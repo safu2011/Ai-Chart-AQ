@@ -58,16 +58,16 @@ const String _kLocalRealAdsJson = '''
 }
 ''';
 
-// Ad frequency rules (tuned down to protect the AdMob account from
-// accidental / invalid clicks):
-//   - an interstitial needs at least 5 screen changes AND 120 s since the
-//     previous one (and 120 s since app start),
+// Ad frequency rules:
+//   - an interstitial is shown on every 3rd screen change (forward OR back,
+//     see AdNavigatorObserver); the 3-change counter restarts after each ad,
+//     with no extra time gap,
 //   - at most 15 full-screen ads per session,
 //   - after 3 ad clicks in one session, no more ads are shown that session.
 const String _kLocalAdsConfigJson = '''
 {
-  "userInteractionCounterLimit": 5,
-  "interstital_timer_in_seconds": 120,
+  "userInteractionCounterLimit": 3,
+  "interstital_timer_in_seconds": 0,
   "ads_show_counter_limit": 15,
   "ads_clicked_counter_limit": 3,
   "splash_screen_continue_ad_type": 1,
@@ -143,7 +143,7 @@ class AdsProvider extends ChangeNotifier {
 
   // ── Remote-config ad-slot values (screen → ad type) ──────────────────────
   int ads_show_counter_limit = 10;
-  int interstital_timer_in_seconds = 5;
+  int interstital_timer_in_seconds = 0;
   int interstital_ad_loading_screen_time_in_sec = 2;
   int ads_clicked_counter_limit = 10;
   int splash_screen_continue_ad_type = 2;
@@ -178,7 +178,7 @@ class AdsProvider extends ChangeNotifier {
   int adsClickedCounter = 0;
 
   static int userInteractionCounter = 0;
-  static int userInteractionCounterLimit = 4;
+  static int userInteractionCounterLimit = 3;
 
   DateTime lastInterstitialAdShownDateTime = DateTime.now();
 
@@ -258,6 +258,8 @@ class AdsProvider extends ChangeNotifier {
     _interstitialAd = null;
     rewardedAd?.dispose();
     rewardedAd = null;
+    _creditRewardedAd?.dispose();
+    _creditRewardedAd = null;
     _preloadedHomeNativeAd?.dispose();
     _preloadedHomeNativeAd = null;
     appOpenAdManager?.dispose();
@@ -416,8 +418,12 @@ class AdsProvider extends ChangeNotifier {
             _interstitialAd = ad;
             _interstitialAd!.setImmersiveMode(true);
             if (functionToTrigger != null) {
-              showInterstitialAd(
-                  navigatorKey.currentContext!, functionToTrigger);
+              final ctx = navigatorKey.currentContext;
+              if (ctx != null) {
+                showInterstitialAd(ctx, functionToTrigger);
+              } else {
+                functionToTrigger();
+              }
             }
           },
           onAdFailedToLoad: (LoadAdError error) {
@@ -476,8 +482,12 @@ class AdsProvider extends ChangeNotifier {
             //   Duration(seconds: interstital_ad_loading_screen_time_in_sec),
             //   () async {
                 isInterstitialAdLoading = false;
-                showInterstitialAd(
-                    navigatorKey.currentContext!, functionToTrigger);
+                final ctx = navigatorKey.currentContext;
+                if (ctx != null) {
+                  showInterstitialAd(ctx, functionToTrigger);
+                } else {
+                  functionToTrigger();
+                }
             //   },
             // );
           }
@@ -537,6 +547,97 @@ class AdsProvider extends ChangeNotifier {
     AppOpenAdManager.showAppOpenAd = false;
     _interstitialAd!.show();
     adsShownCounter++;
+  }
+
+  // ── Rewarded ad for free credits ("watch ads, earn credits") ──────────────
+  // Separate from the legacy loadAndShowRewardedAd() above/below, which is a
+  // tap-frequency gate. This one is explicitly opted into by the user from the
+  // "Earn free credits" card, so it shows an ad on every request (the daily
+  // credit cap lives in CreditsService). It still honours SHOW_ADS (consent,
+  // Pro, kill switch) and the session safety caps (full-screen ad cap and the
+  // click cap), so a suspicious session stops getting ads.
+  RewardedAd? _creditRewardedAd;
+  bool _creditRewardedLoading = false;
+
+  /// Whether the "earn credits with ads" option can be offered right now.
+  bool get canOfferRewardedCredit =>
+      SHOW_ADS && adsShownCounter <= ads_show_counter_limit;
+
+  /// Preloads the rewarded ad so the button feels instant.
+  void preloadRewardedForCredit() {
+    if (!canOfferRewardedCredit) return;
+    if (_creditRewardedAd != null || _creditRewardedLoading) return;
+    _creditRewardedLoading = true;
+    RewardedAd.load(
+      adUnitId: androidRewardAdId,
+      request: request,
+      rewardedAdLoadCallback: RewardedAdLoadCallback(
+        onAdLoaded: (ad) {
+          _creditRewardedAd = ad;
+          _creditRewardedLoading = false;
+          notifyListeners();
+        },
+        onAdFailedToLoad: (error) {
+          debugPrint('MyLog credit rewarded ad failed to load: $error');
+          _creditRewardedAd = null;
+          _creditRewardedLoading = false;
+        },
+      ),
+    );
+  }
+
+  /// Shows a rewarded ad. Completes with true only when the user earned the
+  /// reward (watched it to the end); false if no ad was available, it failed
+  /// to show, or it was closed early.
+  Future<bool> showRewardedForCredit() async {
+    if (!canOfferRewardedCredit) return false;
+
+    if (_creditRewardedAd == null) {
+      preloadRewardedForCredit();
+      // Wait up to ~8 s for the load to finish.
+      for (var i = 0;
+          i < 16 && _creditRewardedAd == null && _creditRewardedLoading;
+          i++) {
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
+      if (_creditRewardedAd == null) return false;
+    }
+
+    final ad = _creditRewardedAd!;
+    _creditRewardedAd = null;
+    final completer = Completer<bool>();
+    var earned = false;
+
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdClicked: (Ad ad) {
+        adsClickedCounter++;
+        if (adsClickedCounter > ads_clicked_counter_limit) {
+          adsShownCounter = 1000000;
+        }
+      },
+      onAdDismissedFullScreenContent: (RewardedAd ad) async {
+        ad.dispose();
+        // Keep the next one ready for the second ad of the pair.
+        preloadRewardedForCredit();
+        await Future.delayed(const Duration(seconds: 1));
+        AppOpenAdManager.showAppOpenAd = true;
+        if (!completer.isCompleted) completer.complete(earned);
+      },
+      onAdFailedToShowFullScreenContent: (RewardedAd ad, AdError error) async {
+        debugPrint('MyLog credit rewarded ad failed to show: $error');
+        ad.dispose();
+        await Future.delayed(const Duration(seconds: 1));
+        AppOpenAdManager.showAppOpenAd = true;
+        if (!completer.isCompleted) completer.complete(false);
+      },
+    );
+
+    AppOpenAdManager.showAppOpenAd = false;
+    adsShownCounter++;
+    ad.show(onUserEarnedReward: (adWithoutView, reward) {
+      earned = true;
+    });
+    return completer.future;
   }
 
   // ── Rewarded ───────────────────────────────────────────────────────────────
@@ -1091,7 +1192,8 @@ class AdsProvider extends ChangeNotifier {
   // ── Main ad widget dispatcher ─────────────────────────────────────────────
   Widget getAdWidget(int type) {
     if (!SHOW_ADS) return const SizedBox();
-    final context = navigatorKey.currentContext!;
+    final context = navigatorKey.currentContext;
+    if (context == null) return const SizedBox();
     final double width =
         MediaQuery.of(context).size.width.truncate().toDouble();
     if (type == FULL_BANNER_AD) {

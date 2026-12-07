@@ -1,8 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/app_constants.dart';
 import '../models/chart_analysis.dart';
@@ -52,6 +55,7 @@ JSON structure (all fields required):
 {
   "asset_type": "<Crypto | Forex | Stocks | Unknown>",
   "pair": "<detected trading pair or 'Unknown'>",
+  "timeframe": "<detected candle timeframe such as 1m, 5m, 15m, 1H, 4H, 1D, 1W, or 'Unknown'>",
   "sentiment": "<Bullish | Bearish | Neutral>",
   "sentiment_score": <0.0 to 1.0>,
   "volume_score": <0.0 to 1.0>,
@@ -81,25 +85,124 @@ Analyse these aspects if visible on the chart:
 If the image is not a financial chart, set sentiment to "Neutral", sentiment_score to 0.5, and explain in summary that a valid chart image is required.
 ''';
 
+  static const String languagePrefKey = 'ai_response_language';
+
+  /// Languages offered in Settings (English is the default).
+  static const List<String> languages = [
+    'English', 'Spanish', 'French', 'German', 'Portuguese', 'Turkish',
+    'Arabic', 'Hindi', 'Urdu', 'Bengali', 'Indonesian', 'Russian',
+  ];
+
+  Future<String> _promptWithLanguage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final lang = prefs.getString(languagePrefKey) ?? 'English';
+    if (lang == 'English') return _analysisPrompt;
+    return '$_analysisPrompt\n\nWrite all human-readable text values in the '
+        'JSON (summary, scenarios, risk analysis, notes) in $lang. Keep the '
+        'JSON keys and the sentiment values (Bullish/Bearish/Neutral) exactly '
+        'as specified in English. If the image is not a valid chart, use the '
+        'English invalid-image summary exactly as instructed above.';
+  }
+
+  static const int _maxImageSide = 2048;
+
+  /// Downscales very large screenshots (longest side > [_maxImageSide]) so the
+  /// upload is smaller and faster. Returns null when no resize is needed or
+  /// decoding fails (the original bytes are then used unchanged).
+  Future<Uint8List?> _downscale(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final w = frame.image.width;
+      final h = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (w <= _maxImageSide && h <= _maxImageSide) return null;
+
+      final scale = _maxImageSide / (w > h ? w : h);
+      final codec2 = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: (w * scale).round(),
+        targetHeight: (h * scale).round(),
+      );
+      final frame2 = await codec2.getNextFrame();
+      final data =
+          await frame2.image.toByteData(format: ui.ImageByteFormat.png);
+      frame2.image.dispose();
+      codec2.dispose();
+      return data?.buffer.asUint8List();
+    } catch (e) {
+      debugPrint('MyLog downscale failed: $e');
+      return null;
+    }
+  }
+
+  /// POST with up to 2 retries (1s, 2s backoff) on timeouts, connection
+  /// errors, 429 and 5xx. Other errors are thrown immediately.
+  Future<Response<dynamic>> _postWithRetry(
+    String path, {
+    required Options options,
+    required Map<String, dynamic> data,
+  }) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        return await _dio.post(path, options: options, data: data);
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        final transient = e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.sendTimeout ||
+            e.type == DioExceptionType.connectionError ||
+            code == 429 ||
+            (code != null && code >= 500);
+        if (!transient || attempt >= 2) rethrow;
+        attempt++;
+        await Future.delayed(Duration(seconds: attempt));
+      }
+    }
+  }
+
   /// Analyse a chart [imageFile] using GPT-4o Vision.
   ///
   /// The API key is resolved at call-time: Remote Config cache takes priority,
   /// falling back to the compile-time [AppConstants.chabbi] when offline.
-  Future<ChartAnalysis> analyzeChart(File imageFile) async {
+  Future<ChartAnalysis> analyzeChart(File imageFile,
+      {List<File> extraImages = const []}) async {
     final apiKey = await RemoteConfigService.instance.getChabbi(AppConstants.chabbi);
     if (apiKey.isEmpty || apiKey == 'YOUR_API_KEY_HERE') {
       // Internal configuration problem — never shown verbatim to users.
       throw const AnalysisServiceUnavailable();
     }
 
-    final mimeType = _mimeFromPath(imageFile.path);
-    final bytes = await imageFile.readAsBytes();
     // Base64-encoding a multi-MB screenshot on the UI isolate caused jank and
     // contributed to ANRs — do it on a background isolate.
-    final base64Image = await compute(base64Encode, bytes);
-    final dataUrl = 'data:$mimeType;base64,$base64Image';
+    final imageParts = <Map<String, dynamic>>[];
+    for (final f in [imageFile, ...extraImages]) {
+      var mimeType = _mimeFromPath(f.path);
+      var bytes = await f.readAsBytes();
+      final shrunk = await _downscale(bytes);
+      if (shrunk != null) {
+        bytes = shrunk;
+        mimeType = 'image/png';
+      }
+      final b64 = await compute(base64Encode, bytes);
+      imageParts.add({
+        'type': 'image_url',
+        'image_url': {'url': 'data:$mimeType;base64,$b64', 'detail': 'high'},
+      });
+    }
+    var promptText = await _promptWithLanguage();
+    if (imageParts.length > 1) {
+      promptText = '$promptText\n\nIMPORTANT: ${imageParts.length} chart '
+          'images are attached. They show the SAME asset at different '
+          'timeframes, in the order given. Produce ONE combined analysis that '
+          'explains how the timeframes agree or conflict, and set "pair" to '
+          'the asset shown. Mention the timeframe of each image where it is '
+          'readable.';
+    }
 
-    final response = await _dio.post(
+    final response = await _postWithRetry(
       '/chat/completions',
       options: Options(
         headers: {
@@ -117,11 +220,8 @@ If the image is not a financial chart, set sentiment to "Neutral", sentiment_sco
           {
             'role': 'user',
             'content': [
-              {'type': 'text', 'text': _analysisPrompt},
-              {
-                'type': 'image_url',
-                'image_url': {'url': dataUrl, 'detail': 'high'},
-              },
+              {'type': 'text', 'text': promptText},
+              ...imageParts,
             ],
           },
         ],

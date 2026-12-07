@@ -16,6 +16,9 @@ class ChartAnalysis {
   final String riskAnalysis;
   final String finalNotes;
   final String rawMarkdown;
+
+  /// Detected chart timeframe, e.g. "1H", "4H", "1D" ('' when unknown).
+  final String timeframe;
   String? chartImagePath;
 
   ChartAnalysis({
@@ -33,6 +36,7 @@ class ChartAnalysis {
     required this.riskAnalysis,
     required this.finalNotes,
     required this.rawMarkdown,
+    this.timeframe = '',
     this.chartImagePath,
   });
 
@@ -56,8 +60,18 @@ class ChartAnalysis {
       riskAnalysis: isInvalidImg ? '' : (json['risk_analysis'] as String? ?? ''),
       finalNotes: isInvalidImg ? '' : (json['final_notes'] as String? ?? ''),
       rawMarkdown: isInvalidImg ? '' : (json['raw_markdown'] as String? ?? ''),
+      timeframe: isInvalidImg ? '' : _cleanTimeframe(json['timeframe']),
       chartImagePath: json['chart_image_path'] as String?,
     );
+  }
+
+  /// Keeps only a short, sane timeframe label from the model ('' otherwise).
+  static String _cleanTimeframe(dynamic v) {
+    if (v is! String) return '';
+    final t = v.trim();
+    if (t.isEmpty || t.length > 20) return '';
+    if (t.toLowerCase() == 'unknown') return '';
+    return t;
   }
 
   static bool _detectInvalidImage(String summary) {
@@ -94,6 +108,7 @@ class ChartAnalysis {
       riskAnalysis: json['risk_analysis'] as String,
       finalNotes: json['final_notes'] as String,
       rawMarkdown: json['raw_markdown'] as String,
+      timeframe: json['timeframe'] as String? ?? '',
       chartImagePath: json['chart_image_path'] as String?,
     );
   }
@@ -113,6 +128,7 @@ class ChartAnalysis {
         'risk_analysis': riskAnalysis,
         'final_notes': finalNotes,
         'raw_markdown': rawMarkdown,
+        'timeframe': timeframe,
         'chart_image_path': chartImagePath,
       };
 

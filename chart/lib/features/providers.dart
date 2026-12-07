@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart' show DioException;
@@ -18,7 +19,10 @@ import '../services/analytics_service.dart';
 import '../services/binance_service.dart';
 import '../services/credits_service.dart';
 import '../services/history_repository.dart';
+import '../services/home_widget_service.dart';
 import '../services/openai_service.dart';
+import '../services/perf_service.dart';
+import '../services/retention_service.dart';
 import '../services/subscription_service.dart';
 
 // ─── Theme Provider ───────────────────────────────────────────────────────────
@@ -117,7 +121,11 @@ class AnalysisProvider extends ChangeNotifier {
     File imageFile, {
     required Future<bool> Function() canAnalyzeFn,
     required Future<CreditConsumeResult> Function() consumeFn,
+    List<File> extraImages = const [],
+    int creditsAvailable = 1 << 30,
   }) async {
+    // Multi-timeframe analysis: 1 credit per image.
+    final cost = 1 + extraImages.length;
     _state = const AnalysisLoading();
     notifyListeners();
     final analytics = AnalyticsService.instance;
@@ -125,7 +133,7 @@ class AnalysisProvider extends ChangeNotifier {
     final sw = Stopwatch()..start();
 
     // Gate up front so we never hit the network with no credits to pay for it.
-    final canAnalyze = await canAnalyzeFn();
+    final canAnalyze = await canAnalyzeFn() && creditsAvailable >= cost;
     if (!canAnalyze) {
       analytics.analysisNoCredits(isPro: AdsProvider.isUserPro);
       analytics.outOfCredits('analysis');
@@ -138,10 +146,18 @@ class AnalysisProvider extends ChangeNotifier {
     try {
       // Credit is NOT deducted yet — only a successful API response below
       // triggers consumption. Any exception here leaves credits untouched.
-      final result = await OpenAiService.instance.analyzeChart(imageFile);
+      final result = await PerfService.instance.trace(
+        'analysis_call',
+        () => OpenAiService.instance
+            .analyzeChart(imageFile, extraImages: extraImages),
+        attributes: {'images': '${1 + extraImages.length}'},
+      );
 
-      // API call succeeded — now, and only now, charge the credit.
+      // API call succeeded — now, and only now, charge the credit(s).
       final consumeResult = await consumeFn();
+      for (var i = 1; i < cost; i++) {
+        await consumeFn();
+      }
       if (consumeResult == CreditConsumeResult.noCredits) {
         analytics.analysisFailed(
             reason: 'no_credits_race', durationMs: sw.elapsedMilliseconds);
@@ -163,6 +179,10 @@ class AnalysisProvider extends ChangeNotifier {
           await HistoryRepository.instance.persistImage(imageFile, result.id);
       await HistoryRepository.instance.add(result);
       onAnalysisComplete?.call();
+      if (!result.isInvalidImage) {
+        RetentionService.instance.onAnalysisSuccess();
+        HomeWidgetService.instance.onAnalysis(result);
+      }
       analytics.analysisSuccess(
         assetType: result.assetType,
         sentiment: result.sentiment,
@@ -270,6 +290,10 @@ class LiveChartProvider extends ChangeNotifier {
 
   LoadState get candleState => _candleState;
   List<CandleData> get candles => _candles;
+
+  /// True when [candles] came from the offline cache (network failed).
+  bool get candlesFromCache => _candlesFromCache;
+  bool _candlesFromCache = false;
   String get candleError => _candleError;
 
   LoadState get tickerState => _tickerState;
@@ -348,19 +372,79 @@ class LiveChartProvider extends ChangeNotifier {
     await Future.wait([_fetchCandles(), _fetchTicker()]);
   }
 
+  String get _cacheKey => 'candles_cache_${_selectedPair}_$_selectedInterval';
+
+  Future<void> _saveCandleCache(List<CandleData> candles) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tail = candles.length > 120
+          ? candles.sublist(candles.length - 120)
+          : candles;
+      await prefs.setString(
+        _cacheKey,
+        jsonEncode([
+          for (final c in tail)
+            [
+              c.time.millisecondsSinceEpoch,
+              c.open,
+              c.high,
+              c.low,
+              c.close,
+              c.volume,
+            ]
+        ]),
+      );
+    } catch (_) {}
+  }
+
+  Future<List<CandleData>?> _loadCandleCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cacheKey);
+      if (raw == null) return null;
+      final list = (jsonDecode(raw) as List).map((e) {
+        final r = e as List;
+        return CandleData(
+          time: DateTime.fromMillisecondsSinceEpoch(r[0] as int),
+          open: (r[1] as num).toDouble(),
+          high: (r[2] as num).toDouble(),
+          low: (r[3] as num).toDouble(),
+          close: (r[4] as num).toDouble(),
+          volume: (r[5] as num).toDouble(),
+        );
+      }).toList();
+      return list.isEmpty ? null : list;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _fetchCandles() async {
     _candleState = LoadState.loading;
     notifyListeners();
     try {
-      _candles = await BinanceService.instance.getKlines(
-        symbol: _selectedPair,
-        interval: _selectedInterval,
-        limit: 200,
+      _candles = await PerfService.instance.trace(
+        'candles_fetch',
+        () => BinanceService.instance.getKlines(
+          symbol: _selectedPair,
+          interval: _selectedInterval,
+          limit: 200,
+        ),
       );
+      _candlesFromCache = false;
       _candleState = LoadState.loaded;
+      _saveCandleCache(_candles);
     } catch (e) {
-      _candleError = e.toString();
-      _candleState = LoadState.error;
+      // Offline / API failure: fall back to the last saved candles.
+      final cached = await _loadCandleCache();
+      if (cached != null) {
+        _candles = cached;
+        _candlesFromCache = true;
+        _candleState = LoadState.loaded;
+      } else {
+        _candleError = e.toString();
+        _candleState = LoadState.error;
+      }
     }
     notifyListeners();
   }
@@ -482,6 +566,15 @@ class SubscriptionProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Lightweight balance reload (no RevenueCat round trip). Used after
+  /// credits change locally, e.g. when a rewarded-ad credit is granted.
+  Future<void> reloadBalances() async {
+    _subscriptionCredits = await CreditsService.instance.getSubscriptionCredits();
+    _freeRemaining       = await CreditsService.instance.getFreeRemaining();
+    _iapCredits          = await CreditsService.instance.getIapCredits();
+    notifyListeners();
+  }
+
   Future<void> loadOfferings() async {
     if (_isLoading && _offerings != null) return;
     _isLoading = true;
@@ -501,6 +594,7 @@ class SubscriptionProvider extends ChangeNotifier {
     _freeRemaining       = await CreditsService.instance.getFreeRemaining();
     _iapCredits          = await CreditsService.instance.getIapCredits();
     notifyListeners();
+    HomeWidgetService.instance.onStats(credits: totalAnalysesAvailable);
     return result;
   }
 
@@ -732,13 +826,22 @@ class AlertsProvider extends ChangeNotifier {
     required String pair,
     required double targetPrice,
     required AlertCondition condition,
+    AlertKind kind = AlertKind.price,
   }) async {
+    double? baseline;
+    if (kind == AlertKind.percentFromNow) {
+      final ticker = await BinanceService.instance.getTicker(pair);
+      baseline = double.tryParse(ticker['lastPrice'] as String? ?? '');
+      if (baseline == null) throw Exception('Could not fetch current price');
+    }
     final alert = PriceAlert.create(
       pair: pair,
       targetPrice: targetPrice,
       condition: condition,
+      kind: kind,
+      baseline: baseline,
     );
-    AnalyticsService.instance.alertCreated(pair, condition.name);
+    AnalyticsService.instance.alertCreated(pair, '${kind.name}_${condition.name}');
     await AlertsService.instance.add(alert);
     await load();
   }

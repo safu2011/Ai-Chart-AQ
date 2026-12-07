@@ -53,9 +53,9 @@ class AppConstants {
   // At runtime they are overridden by Firebase Remote Config keys:
   //   'weekly_credits_per_cycle', 'monthly_credits_per_cycle', 'yearly_credits_per_cycle'
   // Cached in SharedPreferences by AdsProvider. Read via RemoteConfigService.
-  static const int weeklyCreditsPerCycle  = 250;   // $5  / 0.02
-  static const int monthlyCreditsPerCycle = 850;   // $17 / 0.02
-  static const int yearlyCreditsPerCycle  = 10200; // offline fallback; Remote Config (yearly_credits_per_cycle) overrides
+  static const int weeklyCreditsPerCycle  = 100;   // matches Play listing + Remote Config
+  static const int monthlyCreditsPerCycle = 250;   // matches Play listing + Remote Config
+  static const int yearlyCreditsPerCycle  = 1500;  // offline fallback; Remote Config (yearly_credits_per_cycle) overrides
 
   // ── One-time credit packs (lifetime, never expire) ─────────────────────────
   // Price per credit for packs = pricePerCreditUsd + iapPriceMarkupUsd
@@ -71,6 +71,14 @@ class AppConstants {
     IapPack('credits_7usd', 7),
     IapPack('credits_10usd', 10),
   ];
+
+  // ── Rewarded ads → free credits ────────────────────────────────────────────
+  // N rewarded ads = 1 credit, capped per day. One analysis costs roughly
+  // $0.006 in API fees while a rewarded ad in the main markets earns about
+  // $0.001-0.005, so two ads per credit and a daily cap keep this close to
+  // break-even.
+  static const int rewardedAdsPerCredit = 2;
+  static const int rewardedCreditsPerDay = 2;
 
   // Free tier — ONE-TIME lifetime free analyses
   static const freeAnalysesTotal = 3;

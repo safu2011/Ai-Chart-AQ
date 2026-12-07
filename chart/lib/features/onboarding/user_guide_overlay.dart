@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../features/providers.dart';
 import '../home/screens/home_screen.dart';
 import '../../services/analytics_service.dart';
+import '../../services/screen_tracker.dart';
 
 class HomeScreenWithGuide extends StatefulWidget {
   final bool showPaywallOnDismiss;
@@ -138,7 +139,7 @@ class _UserGuideOverlayState extends State<UserGuideOverlay>
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('onboarding_guide');
+    ScreenTracker.instance.switchTo('onboarding_guide');
     AnalyticsService.instance.onboardingStart();
 
     _fadeCtrl = AnimationController(

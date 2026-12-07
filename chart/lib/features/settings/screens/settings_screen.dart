@@ -7,6 +7,8 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/navigation/ad_navigator_observer.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../services/history_repository.dart';
+import '../../../services/openai_service.dart';
+import '../../../services/retention_service.dart';
 import '../../../widgets/shared_widgets.dart';
 import '../../home/screens/home_screen.dart';
 import '../../onboarding/user_guide_overlay.dart';
@@ -27,13 +29,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _version = '';
   Widget? _adWidget;
   bool _privacyOptionsRequired = false;
+  bool _remindersOn = true;
+  String _aiLanguage = 'English';
 
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('settings');
+    AnalyticsService.instance.logScreen('settings', context);
     _loadInfo();
     _loadPrivacyOptionsStatus();
+    SharedPreferences.getInstance().then((p) {
+      final l = p.getString(OpenAiService.languagePrefKey);
+      if (l != null && mounted) setState(() => _aiLanguage = l);
+    });
+    RetentionService.instance.remindersEnabled().then((v) {
+      if (mounted) setState(() => _remindersOn = v);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<SubscriptionProvider>().refresh();
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -48,6 +59,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// UMP requires a permanent way to change ad-consent choices for users in
   /// the EEA / UK / Switzerland. The tile is shown only where it's required.
+  Future<void> _pickAiLanguage() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final l in OpenAiService.languages)
+              ListTile(
+                title: Text(l),
+                trailing: l == _aiLanguage ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(ctx, l),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(OpenAiService.languagePrefKey, picked);
+    if (mounted) setState(() => _aiLanguage = picked);
+  }
+
+  Future<void> _deleteMyData(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete my data?'),
+        content: const Text(
+            'This removes your analysis history from this device and resets '
+            'your analytics ID. Your credits and purchases are not affected.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await HistoryRepository.instance.clearAll();
+    await AnalyticsService.instance.resetData();
+    if (!mounted) return;
+    // ignore: use_build_context_synchronously
+    ScaffoldMessenger.of(this.context).showSnackBar(
+        const SnackBar(content: Text('Your data was deleted from this device.')));
+  }
+
   Future<void> _loadPrivacyOptionsStatus() async {
     try {
       final required = await ConsentManager.isPrivacyOptionsRequired();
@@ -115,6 +176,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
               thumbColor: WidgetStateProperty.all(Colors.white),
             ),
           ),
+          const SizedBox(height: Insets.sm),
+          _SettingsTile(
+            icon: Icons.translate_rounded,
+            title: 'AI Response Language',
+            subtitle: _aiLanguage,
+            iconColor: gold,
+            cardColor: cardColor,
+            borderColor: borderColor,
+            textPrimary: textPrimary,
+            textMuted: textMuted,
+            onTap: _pickAiLanguage,
+          ),
+          const SizedBox(height: Insets.sm),
+          _SettingsTile(
+            icon: Icons.notifications_active_outlined,
+            title: 'Reminders',
+            subtitle: 'Occasional nudges if you have been away for a while',
+            iconColor: gold,
+            cardColor: cardColor,
+            borderColor: borderColor,
+            textPrimary: textPrimary,
+            textMuted: textMuted,
+            trailing: Switch(
+              value: _remindersOn,
+              onChanged: (v) {
+                setState(() => _remindersOn = v);
+                RetentionService.instance.setRemindersEnabled(v);
+              },
+              activeColor: gold,
+              thumbColor: WidgetStateProperty.all(Colors.white),
+            ),
+          ),
 
           const SizedBox(height: Insets.lg),
 
@@ -158,6 +251,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             textPrimary: textPrimary,
             textMuted: textMuted,
             onTap: () => _clearHistory(context),
+          ),
+          const SizedBox(height: Insets.sm),
+          _SettingsTile(
+            icon: Icons.delete_forever_outlined,
+            title: 'Delete My Data',
+            subtitle: 'Remove history from this device and reset analytics ID. '
+                'Charts are sent to OpenAI only for analysis and not stored by us.',
+            iconColor: red,
+            cardColor: cardColor,
+            borderColor: borderColor,
+            textPrimary: textPrimary,
+            textMuted: textMuted,
+            onTap: () => _deleteMyData(context),
           ),
           if (_privacyOptionsRequired) ...[
             const SizedBox(height: Insets.sm),
@@ -357,13 +463,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: 'Upgrade to Pro',
                 icon: Icon(Icons.workspace_premium_rounded,
                     color: isDark ? AppColorsDark.bg : AppColorsLight.bg, size: 16),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    settings: const RouteSettings(
-                        name: AdNavigatorObserver.paywallRouteName),
-                    builder: (_) => const StoreScreen(source: 'settings'),
-                  ),
-                ),
+                onTap: () {
+                  AnalyticsService.instance.cta('settings_upgrade_pro');
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      settings: const RouteSettings(
+                          name: AdNavigatorObserver.paywallRouteName),
+                      builder: (_) => const StoreScreen(source: 'settings'),
+                    ),
+                  );
+                },
                 height: 44,
               ),
             ],

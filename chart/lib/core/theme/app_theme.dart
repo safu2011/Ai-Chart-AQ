@@ -114,7 +114,7 @@ class AppTheme {
           outlineVariant: AppColorsDark.borderGlow,
           tertiary: AppColorsDark.blue,
         ),
-        textTheme: GoogleFonts.interTextTheme(
+        textTheme: _interTheme(
           const TextTheme(
             displayLarge: TextStyle(
               fontSize: 32,
@@ -255,7 +255,7 @@ class AppTheme {
           outlineVariant: AppColorsLight.borderGlow,
           tertiary: AppColorsLight.blue,
         ),
-        textTheme: GoogleFonts.interTextTheme(
+        textTheme: _interTheme(
           const TextTheme(
             displayLarge: TextStyle(
               fontSize: 32,
@@ -458,4 +458,28 @@ class AppTheme {
         ? AppColorsDark.blue
         : AppColorsLight.blue;
   }
+}
+
+/// Applies the Inter font to every slot of [t]. Written out per slot because
+/// `GoogleFonts.interTextTheme` (google_fonts 9) returns the TextTheme type of
+/// the separate `material_ui` package, which Flutter's own ThemeData rejects.
+TextTheme _interTheme(TextTheme t) {
+  TextStyle? g(TextStyle? s) => s == null ? null : GoogleFonts.inter(textStyle: s);
+  return TextTheme(
+    displayLarge: g(t.displayLarge),
+    displayMedium: g(t.displayMedium),
+    displaySmall: g(t.displaySmall),
+    headlineLarge: g(t.headlineLarge),
+    headlineMedium: g(t.headlineMedium),
+    headlineSmall: g(t.headlineSmall),
+    titleLarge: g(t.titleLarge),
+    titleMedium: g(t.titleMedium),
+    titleSmall: g(t.titleSmall),
+    bodyLarge: g(t.bodyLarge),
+    bodyMedium: g(t.bodyMedium),
+    bodySmall: g(t.bodySmall),
+    labelLarge: g(t.labelLarge),
+    labelMedium: g(t.labelMedium),
+    labelSmall: g(t.labelSmall),
+  );
 }

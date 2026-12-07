@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../widgets/shared_widgets.dart';
 import '../providers.dart';
 import '../../services/analytics_service.dart';
+import '../../widgets/earn_credit_card.dart';
 
 /// "Credits" tab of the merged StoreScreen.
 ///
@@ -52,6 +53,7 @@ class _CreditPacksTabState extends State<CreditPacksTab>
                 children: [
                   _BalanceCard(sub: sub, gold: gold),
                   const SizedBox(height: Insets.md),
+                  const EarnCreditCard(source: 'store'),
                   _Perks(gold: gold),
                   const SizedBox(height: Insets.lg),
                   if (sub.isIapLoading && sub.iapProducts.isEmpty)

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/analytics_service.dart';
+import '../../services/screen_tracker.dart';
 import '../../services/remote_config_service.dart';
 import '../../widgets/shared_widgets.dart';
 import '../iap/credit_packs_screen.dart';
@@ -67,7 +68,7 @@ class _StoreScreenState extends State<StoreScreen>
   /// `credit_packs_view` / `paywall_view` of each tab in this visit.
   void _logTabView(int i) {
     final analytics = AnalyticsService.instance;
-    analytics.logScreen(i == _creditsTab ? 'credit_packs' : 'paywall');
+    ScreenTracker.instance.switchTo(i == _creditsTab ? 'credit_packs' : 'paywall');
     if (_viewedTabs.add(i)) {
       if (i == _creditsTab) {
         analytics.creditPacksView(widget.source);

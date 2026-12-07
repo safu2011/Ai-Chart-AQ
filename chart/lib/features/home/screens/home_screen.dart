@@ -22,6 +22,13 @@ import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import '../../settings/screens/settings_screen.dart';
 import '../../../services/analytics_service.dart';
+import '../../../services/home_widget_service.dart';
+import '../../../services/retention_service.dart';
+import '../../../services/sample_chart_service.dart';
+import '../../../widgets/earn_credit_card.dart';
+import '../../forex/forex_screen.dart';
+import '../../tools/risk_calculator_screen.dart';
+import '../../analysis/screens/analysis_result_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final GlobalKey? guideKeyGallery;
@@ -52,10 +59,18 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget? _adWidget;
 
+  /// First-run "try a sample chart" offer (see SampleChartService).
+  bool _showSampleOffer = false;
+
+  /// Days in a row the app was opened (shown from 2 days up).
+  int _streak = 0;
+
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('home');
+    AnalyticsService.instance.logScreen('home', context);
+    _loadSampleOffer();
+    _initRetention();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -103,6 +118,164 @@ class _HomeScreenState extends State<HomeScreen>
           });
         }
       },
+    );
+  }
+
+  // ── Retention (streak + inactivity reminders) ─────────────────────────────
+
+  Future<void> _initRetention() async {
+    final streak = await RetentionService.instance.onHomeOpened();
+    if (!mounted) return;
+    setState(() => _streak = streak);
+    HomeWidgetService.instance.onStats(
+      credits: context.read<SubscriptionProvider>().totalAnalysesAvailable,
+      streak: streak,
+    );
+  }
+
+  Widget _buildStreakChip(BuildContext context) {
+    final gold = AppTheme.gold(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Insets.md),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: gold.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(Radii.full),
+            border: Border.all(color: gold.withOpacity(0.35)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.local_fire_department_rounded, color: gold, size: 16),
+              const SizedBox(width: 6),
+              Text('$_streak-day streak',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: gold)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Sample chart offer ────────────────────────────────────────────────────
+
+  Future<void> _loadSampleOffer() async {
+    final done = await SampleChartService.isDone();
+    if (!mounted || done) return;
+    final sub = context.read<SubscriptionProvider>();
+    if (sub.isPro) return;
+    setState(() => _showSampleOffer = true);
+    AnalyticsService.instance.sampleChartOffered();
+  }
+
+  void _dismissSampleOffer() {
+    AnalyticsService.instance.sampleChartDismissed();
+    SampleChartService.markDone();
+    if (mounted) setState(() => _showSampleOffer = false);
+  }
+
+  Future<void> _runSampleAnalysis() async {
+    final subProv = context.read<SubscriptionProvider>();
+    AnalyticsService.instance.sampleChartAccepted();
+    final canAnalyze = await subProv.canAnalyze();
+    if (!canAnalyze) {
+      if (!mounted) return;
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+            settings: const RouteSettings(
+                name: AdNavigatorObserver.creditPacksRouteName),
+            builder: (_) => const StoreScreen(source: 'sample_no_credits')),
+      );
+      if (!await subProv.canAnalyze() || !mounted) return;
+    }
+    try {
+      final file = await SampleChartService.materialize();
+      await SampleChartService.markDone();
+      if (!mounted) return;
+      setState(() => _showSampleOffer = false);
+      AnalyticsService.instance.currentImageSource = 'sample';
+      AnalyticsService.instance.imageSelected('sample');
+      Navigator.of(context).push(
+        MaterialPageRoute(
+            builder: (_) => AnalysisResultScreen(imageFile: file)),
+      );
+    } catch (_) {
+      if (mounted) {
+        AppConstants.showErrorToast(
+            context, 'Could not load the sample chart. Please try again.');
+      }
+    }
+  }
+
+  Widget _buildSampleOfferCard(BuildContext context) {
+    final gold = AppTheme.gold(context);
+    final textSecondary = AppTheme.textSecondary(context);
+    return Container(
+      padding: const EdgeInsets.all(Insets.md),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [gold.withOpacity(0.12), gold.withOpacity(0.04)],
+        ),
+        borderRadius: BorderRadius.circular(Radii.lg),
+        border: Border.all(color: gold.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, color: gold, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'See how it works with a sample chart',
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: gold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Get a full AI analysis of a demo chart in seconds. '
+            'This uses 1 of your free analyses.',
+            style: TextStyle(fontSize: 12, color: textSecondary, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: _runSampleAnalysis,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: gold,
+                    foregroundColor: AppTheme.bgColor(context),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(Radii.full)),
+                  ),
+                  child: const Text('Analyse sample (1 credit)',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _dismissSampleOffer,
+                child: Text('No thanks',
+                    style: TextStyle(color: textSecondary, fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -167,6 +340,10 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     analytics.imageSelected(src);
     analytics.currentImageSource = src;
+    if (_showSampleOffer) {
+      SampleChartService.markDone();
+      setState(() => _showSampleOffer = false);
+    }
 
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -186,7 +363,11 @@ class _HomeScreenState extends State<HomeScreen>
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
           Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const ExitScreen()),
+            MaterialPageRoute(
+              settings: const RouteSettings(
+                  name: AdNavigatorObserver.exitRouteName),
+              builder: (_) => const ExitScreen(),
+            ),
           );
         }
       },
@@ -206,6 +387,14 @@ class _HomeScreenState extends State<HomeScreen>
                     delegate: SliverChildListDelegate([
                       _buildCreditsCard(context),
                       const SizedBox(height: Insets.md),
+                      if (_showSampleOffer) ...[
+                        _buildSampleOfferCard(context),
+                        const SizedBox(height: Insets.md),
+                      ],
+                      // "Watch ads, earn free credits" (hidden for Pro users
+                      // and when ads can't be served).
+                      const EarnCreditCard(source: 'home'),
+                      if (_streak >= 2) _buildStreakChip(context),
                       if (!context.watch<SubscriptionProvider>().isPro &&
                           _adWidget != null)
                         _adWidget!,
@@ -247,13 +436,16 @@ class _HomeScreenState extends State<HomeScreen>
       final isLow = analysesLeft <= 5;
 
       return GestureDetector(
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(
-            settings: const RouteSettings(
-                name: AdNavigatorObserver.paywallRouteName),
-            builder: (_) => const StoreScreen(source: 'home_pro_card'),
-          ),
-        ),
+        onTap: () {
+          AnalyticsService.instance.cta('credits_card_pro');
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              settings: const RouteSettings(
+                  name: AdNavigatorObserver.paywallRouteName),
+              builder: (_) => const StoreScreen(source: 'home_pro_card'),
+            ),
+          );
+        },
         child: Container(
           padding:
               const EdgeInsets.symmetric(horizontal: Insets.md, vertical: 12),
@@ -317,13 +509,16 @@ class _HomeScreenState extends State<HomeScreen>
     final isLow = freeLeft <= 1;
 
     return GestureDetector(
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          settings: const RouteSettings(
-              name: AdNavigatorObserver.paywallRouteName),
-          builder: (_) => const StoreScreen(source: 'home_free_card'),
-        ),
-      ),
+      onTap: () {
+        AnalyticsService.instance.cta('credits_card_free');
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            settings: const RouteSettings(
+                name: AdNavigatorObserver.paywallRouteName),
+            builder: (_) => const StoreScreen(source: 'home_free_card'),
+          ),
+        );
+      },
       child: Container(
         padding:
             const EdgeInsets.symmetric(horizontal: Insets.md, vertical: 12),
@@ -452,9 +647,12 @@ class _HomeScreenState extends State<HomeScreen>
         const SizedBox(width: 4),
         IconButton(
           icon: Icon(Icons.settings_outlined, color: textSecondary),
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const SettingsScreen()),
-          ),
+          onPressed: () {
+            AnalyticsService.instance.cta('settings_icon');
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            );
+          },
         ),
       ],
     );
@@ -632,9 +830,12 @@ class _HomeScreenState extends State<HomeScreen>
               icon: Icons.candlestick_chart_rounded,
               label: 'Live Crypto\nCharts',
               color: AppTheme.emerald(context),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const LiveChartScreen()),
-              ),
+              onTap: () {
+                AnalyticsService.instance.cta('quick_live_chart');
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const LiveChartScreen()),
+                );
+              },
             ),
           ),
           const SizedBox(width: Insets.sm),
@@ -643,9 +844,12 @@ class _HomeScreenState extends State<HomeScreen>
               icon: Icons.notifications_active_outlined,
               label: 'Price\nAlerts',
               color: AppTheme.gold(context),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const AlertsScreen()),
-              ),
+              onTap: () {
+                AnalyticsService.instance.cta('quick_alerts');
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AlertsScreen()),
+                );
+              },
             ),
           ),
           const SizedBox(width: Insets.sm),
@@ -654,11 +858,46 @@ class _HomeScreenState extends State<HomeScreen>
               icon: Icons.history_rounded,
               label: 'Analysis\nHistory',
               color: AppTheme.blue(context),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const HistoryScreen()),
-              ),
+              onTap: () {
+                AnalyticsService.instance.cta('quick_history');
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const HistoryScreen()),
+                );
+              },
             ),
           ),
+        ]),
+        const SizedBox(height: Insets.sm),
+        Row(children: [
+          Expanded(
+            child: _ActionCard(
+              icon: Icons.calculate_outlined,
+              label: 'Risk\nCalculator',
+              color: AppTheme.emerald(context),
+              onTap: () {
+                AnalyticsService.instance.cta('quick_risk_calculator');
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                      builder: (_) => const RiskCalculatorScreen()),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: Insets.sm),
+          Expanded(
+            child: _ActionCard(
+              icon: Icons.currency_exchange_rounded,
+              label: 'Forex\nRates',
+              color: AppTheme.blue(context),
+              onTap: () {
+                AnalyticsService.instance.cta('quick_forex');
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ForexScreen()),
+                );
+              },
+            ),
+          ),
+          const Spacer(),
         ]),
       ],
     );

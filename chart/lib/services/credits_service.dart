@@ -18,6 +18,11 @@ class CreditsService {
   static const _kIapCredits      = 'iap_credits';        // lifetime (IAP) credits, never expire
   static const _kIapTxnIds       = 'iap_granted_txn_ids'; // recent granted transaction ids (dedupe)
 
+  // Rewarded-ad credits ("watch ads, earn a credit")
+  static const _kRewardAdsWatched   = 'reward_ads_watched';    // ads watched toward the next credit
+  static const _kRewardDay          = 'reward_day';            // yyyy-mm-dd of the counters below
+  static const _kRewardCreditsToday = 'reward_credits_today';  // credits earned from ads today
+
   // ── Lifetime (IAP) Credit Management ──────────────────────────────────────
 
   /// Adds [credits] to the lifetime IAP balance. Called ONLY right after a
@@ -51,6 +56,68 @@ class CreditsService {
   Future<int> getIapCredits() async {
     final p = await SharedPreferences.getInstance();
     return p.getInt(_kIapCredits) ?? 0;
+  }
+
+  // ── Rewarded-ad credits ───────────────────────────────────────────────────
+  //
+  // Rule: AppConstants.rewardedAdsPerCredit ads = 1 credit, at most
+  // AppConstants.rewardedCreditsPerDay credits per day. Earned credits are
+  // added to the lifetime (IAP) balance, which is spent first and never
+  // expires.
+
+  static String _today() {
+    final n = DateTime.now();
+    return '${n.year}-${n.month.toString().padLeft(2, '0')}-'
+        '${n.day.toString().padLeft(2, '0')}';
+  }
+
+  /// Resets the daily counters when the local date changed.
+  Future<void> _rollRewardDay(SharedPreferences p) async {
+    if (p.getString(_kRewardDay) != _today()) {
+      await p.setString(_kRewardDay, _today());
+      await p.setInt(_kRewardCreditsToday, 0);
+      await p.setInt(_kRewardAdsWatched, 0);
+    }
+  }
+
+  Future<RewardedProgress> getRewardedProgress() async {
+    final p = await SharedPreferences.getInstance();
+    await _rollRewardDay(p);
+    return RewardedProgress(
+      adsWatched: p.getInt(_kRewardAdsWatched) ?? 0,
+      creditsToday: p.getInt(_kRewardCreditsToday) ?? 0,
+    );
+  }
+
+  /// Call once per rewarded ad the user actually completed. Returns the new
+  /// progress; [RewardedProgress.creditGranted] is true when this ad
+  /// completed a pair and 1 credit was added to the balance.
+  Future<RewardedProgress> registerRewardedAdWatched() async {
+    final p = await SharedPreferences.getInstance();
+    await _rollRewardDay(p);
+
+    final creditsToday = p.getInt(_kRewardCreditsToday) ?? 0;
+    if (creditsToday >= AppConstants.rewardedCreditsPerDay) {
+      return RewardedProgress(adsWatched: 0, creditsToday: creditsToday);
+    }
+
+    var watched = (p.getInt(_kRewardAdsWatched) ?? 0) + 1;
+    var granted = false;
+    var newCreditsToday = creditsToday;
+    if (watched >= AppConstants.rewardedAdsPerCredit) {
+      watched = 0;
+      granted = true;
+      newCreditsToday = creditsToday + 1;
+      final current = p.getInt(_kIapCredits) ?? 0;
+      await p.setInt(_kIapCredits, current + 1);
+      await p.setInt(_kRewardCreditsToday, newCreditsToday);
+    }
+    await p.setInt(_kRewardAdsWatched, watched);
+    return RewardedProgress(
+      adsWatched: watched,
+      creditsToday: newCreditsToday,
+      creditGranted: granted,
+    );
   }
 
   // ── Subscription Credit Management ────────────────────────────────────────
@@ -252,6 +319,24 @@ class CreditsService {
         return 0;
     }
   }
+}
+
+/// State of the "watch ads, earn credits" progress for today.
+class RewardedProgress {
+  final int adsWatched;      // ads watched toward the next credit (0..N-1)
+  final int creditsToday;    // credits already earned from ads today
+  final bool creditGranted;  // true if the last ad completed a credit
+
+  const RewardedProgress({
+    required this.adsWatched,
+    required this.creditsToday,
+    this.creditGranted = false,
+  });
+
+  bool get capReached => creditsToday >= AppConstants.rewardedCreditsPerDay;
+  int get creditsLeftToday =>
+      (AppConstants.rewardedCreditsPerDay - creditsToday).clamp(
+          0, AppConstants.rewardedCreditsPerDay);
 }
 
 enum CreditConsumeResult {

@@ -1,5 +1,8 @@
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/widgets.dart';
+
+import 'screen_tracker.dart';
 
 /// Central Firebase Analytics wrapper.
 ///
@@ -23,8 +26,18 @@ class AnalyticsService {
 
   FirebaseAnalytics get _fa => FirebaseAnalytics.instance;
 
+  /// Resets the analytics app-instance ID and clears collected analytics
+  /// data on the device (used by "Delete my data").
+  Future<void> resetData() async {
+    try {
+      await _fa.resetAnalyticsData();
+    } catch (e) {
+      debugPrint('MyLog analytics reset failed: $e');
+    }
+  }
+
   /// Where the image currently being analysed came from
-  /// (gallery | camera | share | file | retry). Set when the image is picked.
+  /// (gallery | camera | share | file | retry | sample). Set when the image is picked.
   String currentImageSource = 'unknown';
 
   // ── Core helpers ──────────────────────────────────────────────────────────
@@ -50,9 +63,31 @@ class AnalyticsService {
     }
   }
 
-  /// Screen tracking. Flutter renders every screen inside one Android
-  /// activity, so without this GA4 shows everything as "MainActivity".
-  Future<void> logScreen(String screenName) async {
+  /// Names the screen the caller is on. Call from initState with the State's
+  /// `context`: the name is bound to the screen's route so [ScreenTracker]
+  /// can log enter / exit / time-on-screen (also when the user comes BACK to
+  /// it). Without a context it only logs the Firebase screen_view.
+  ///
+  /// Flutter renders every screen inside one Android activity, so without
+  /// this GA4 shows everything as "MainActivity".
+  Future<void> logScreen(String screenName, [BuildContext? context]) async {
+    if (context == null) {
+      await rawScreenView(screenName);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        final route = context.mounted ? ModalRoute.of(context) : null;
+        ScreenTracker.instance.bind(route, screenName);
+      } catch (e) {
+        debugPrint('MyLog analytics bind "$screenName" failed: $e');
+        rawScreenView(screenName);
+      }
+    });
+  }
+
+  /// The plain Firebase screen_view (used by ScreenTracker on every enter).
+  Future<void> rawScreenView(String screenName) async {
     try {
       await _fa.logScreenView(
           screenName: screenName, screenClass: screenName);
@@ -60,6 +95,14 @@ class AnalyticsService {
       debugPrint('MyLog analytics screen "$screenName" failed: $e');
     }
   }
+
+  /// Generic button / card tap on the current screen. Use for every main
+  /// call-to-action so GA4 funnels can show which element leads onward.
+  void cta(String element, [Map<String, Object?>? extra]) => logEvent('cta_tap', {
+        'screen': ScreenTracker.instance.currentScreen,
+        'element': element,
+        ...?extra,
+      });
 
   /// User property for segmenting every report by free vs Pro.
   Future<void> setUserTier(bool isPro) async {
@@ -75,6 +118,24 @@ class AnalyticsService {
           {'step': stepReached});
   void getStartedTap({required bool firstLaunch}) =>
       logEvent('get_started_tap', {'first_launch': firstLaunch});
+
+  // ── Rewarded ads → credits ────────────────────────────────────────────────
+  void rewardedOfferView(String source) =>
+      logEvent('rewarded_offer_view', {'source': source});
+  void rewardedAdRequested(String source) =>
+      logEvent('rewarded_ad_requested', {'source': source});
+  void rewardedAdCompleted({required int adsWatched, required bool granted}) =>
+      logEvent('rewarded_ad_completed',
+          {'ads_watched': adsWatched, 'credit_granted': granted});
+  void rewardedAdUnavailable(String reason) =>
+      logEvent('rewarded_ad_unavailable', {'reason': reason});
+  void rewardedAdClosedEarly() => logEvent('rewarded_ad_closed_early');
+  void rewardedCapReached() => logEvent('rewarded_cap_reached');
+
+  // ── Sample chart (first-run offer) ────────────────────────────────────────
+  void sampleChartOffered() => logEvent('sample_chart_offered');
+  void sampleChartAccepted() => logEvent('sample_chart_accepted');
+  void sampleChartDismissed() => logEvent('sample_chart_dismissed');
 
   // ── Core analysis funnel ──────────────────────────────────────────────────
   /// source: gallery | camera | share | file
@@ -157,6 +218,10 @@ class AnalyticsService {
   void alertDeleted() => logEvent('alert_deleted');
   void alertToggled(bool active) =>
       logEvent('alert_toggled', {'active': active});
+  void analysisFeedback({required bool helpful, required String assetType}) =>
+      logEvent('analysis_feedback',
+          {'helpful': helpful ? 1 : 0, 'asset_type': assetType});
+
   void notificationPermission(bool granted) =>
       logEvent('notification_permission', {'granted': granted});
 

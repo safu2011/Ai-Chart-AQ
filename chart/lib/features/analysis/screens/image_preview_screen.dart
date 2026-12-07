@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter/rendering.dart';
+import 'package:image_picker/image_picker.dart';
 
 
 import '../../../core/constants/app_constants.dart';
@@ -37,10 +38,13 @@ class ImagePreviewScreen extends StatefulWidget {
 class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
   final GlobalKey _repaintKey = GlobalKey();
 
+  /// Extra timeframe images for a multi-timeframe analysis (max 2).
+  final List<File> _extraImages = [];
+
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('image_preview');
+    AnalyticsService.instance.logScreen('image_preview', context);
   }
 
   _DrawTool _selectedTool = _DrawTool.none;
@@ -176,6 +180,59 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     return file;
   }
 
+  Widget _buildTimeframeRow() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Insets.sm),
+      child: Row(
+        children: [
+          for (var i = 0; i < _extraImages.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(_extraImages[i],
+                        width: 44, height: 44, fit: BoxFit.cover),
+                  ),
+                  Positioned(
+                    right: -6,
+                    top: -6,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _extraImages.removeAt(i)),
+                      child: const CircleAvatar(
+                        radius: 9,
+                        backgroundColor: AppColors.red,
+                        child: Icon(Icons.close, size: 12, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (_extraImages.length < 2)
+            TextButton.icon(
+              onPressed: _addTimeframe,
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+              label: const Text('Add another timeframe (+1 credit)',
+                  style: TextStyle(fontSize: 12)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addTimeframe() async {
+    if (_extraImages.length >= 2) return;
+    final x = await ImagePicker().pickImage(
+        source: ImageSource.gallery, imageQuality: 90);
+    if (x == null || !mounted) return;
+    setState(() => _extraImages.add(File(x.path)));
+    AnalyticsService.instance
+        .logEvent('multi_timeframe_added', {'count': _extraImages.length});
+  }
+
   void _onAnalyze() async {
     if (!mounted) return;
     File fileToAnalyze;
@@ -193,7 +250,9 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) =>
-            AnalysisResultScreen(imageFile: fileToAnalyze),
+            AnalysisResultScreen(
+                imageFile: fileToAnalyze,
+                extraImages: List<File>.of(_extraImages)),
       ),
     );
   }
@@ -490,6 +549,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                     text: AppConstants.analysisDisclaimer,
                   ),
                 if (_showDisclaimer) const SizedBox(height: Insets.md),
+                _buildTimeframeRow(),
                 Row(
                   children: [
                     Expanded(
@@ -504,7 +564,9 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                     Expanded(
                       flex: 2,
                       child: GradientButton(
-                        label: 'Analyze Chart',
+                        label: _extraImages.isEmpty
+                            ? 'Analyze Chart'
+                            : 'Analyze (${1 + _extraImages.length} credits)',
                         icon: const Icon(Icons.auto_awesome_rounded,
                             color: AppColors.bg, size: 16),
                         onTap: _onAnalyze,

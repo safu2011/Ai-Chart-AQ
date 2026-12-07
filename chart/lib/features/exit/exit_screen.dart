@@ -29,7 +29,7 @@ class _ExitScreenState extends State<ExitScreen>
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('exit');
+    AnalyticsService.instance.logScreen('exit', context);
     _ctrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 500));
     _fadeAnim =

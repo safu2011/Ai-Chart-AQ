@@ -66,6 +66,34 @@ Revenue: Google Play purchases are logged automatically as **`in_app_purchase`**
 
 Tip: after the new version has been live for a day, mark **`analysis_success`** and **`purchase_success`** as key events in GA4 (Admin → Events → star) so they appear in conversion reports.
 
+## Screen engagement events (every screen, automatic)
+
+Sent by `lib/services/screen_tracker.dart` for **every** screen, so funnels and
+"time on screen" work everywhere without per-screen code. Every event carries
+`screen` (the names listed above). Time on screen counts only while the app is
+in the foreground.
+
+| Event | Parameters | Use it to |
+|---|---|---|
+| `screen_enter` | `from`, `nav_type` (launch / forward / back / replace / tab), `nav_index`, `returning` | Build screen-to-screen funnels; see which screens users come back to |
+| `screen_exit` | `to`, `nav_type`, `duration_ms`, `duration_bucket` (0-3s / 3-10s / 10-30s / 30-60s / 1-3m / 3m+), `taps`, `scroll_pct`, `nav_index` | Where users drop off, and how long they stay on each screen |
+| `screen_bounce` | `duration_ms` | Screens left in < 3 s without a tap |
+| `screen_first_tap` | `time_to_first_tap_ms` | Screens users read but do not interact with |
+| `screen_scroll` | `percent` (25 / 50 / 75 / 100) | How far down a screen people scroll (ad placement) |
+| `screen_background` / `screen_resume` | `duration_ms` / `away_ms` | Where users leave the app |
+| `session_depth` | `screens` (3 / 5 / 10 / 20), `unique_screens` | Session length in screens |
+| `cta_tap` | `element` (quick_live_chart, quick_alerts, quick_history, quick_forex, quick_risk_calculator, settings_icon, credits_card_free, credits_card_pro, settings_upgrade_pro, result_buy_credits, live_chart_analyze, live_chart_fullscreen) | Which buttons lead onward from a screen |
+
+To use them in GA4: register `screen`, `from`, `nav_type`, `duration_bucket`, `element` as **event-scoped custom dimensions** (Admin → Custom definitions), and `duration_ms`, `taps`, `scroll_pct` as **custom metrics** (standard unit; ms for duration).
+
+Extra funnels:
+5. **Screen path**: `screen_enter(screen=home)` → `screen_enter(screen=image_preview)` → `screen_enter(screen=analysis_result)`; add `screen_exit` filtered by `duration_bucket` to find slow / abandoned screens.
+6. **Ad placement review**: table of `screen_exit` average `duration_ms` and `screen_scroll` counts per `screen` — long dwell + high scroll = good native/banner slots; high `screen_bounce` = keep ad-free.
+
+## Interstitial ads
+
+An interstitial is shown on every **3rd screen change**, forward **or back** (`userInteractionCounterLimit = 3`, `interstital_timer_in_seconds = 0` — set in Remote Config `Ads_configuration`, which overrides the in-app defaults). Not counted: purchase screens (paywall / credit packs), the exit screen, dialogs, bottom sheets and the fullscreen chart. Per-session cap `ads_show_counter_limit` and click cap `ads_clicked_counter_limit` still apply; Pro users never see ads.
+
 ## Remote Config: `showCreditsScreenFirst` (Boolean)
 
 Controls which tab the merged Store screen (Credits + Subscription) opens on: `true` → Credits, `false` → Subscription. In-app default: `true`. To A/B test it, create a Firebase A/B test on this parameter with `purchase_success` (or `in_app_purchase`) as the goal and compare `store_view.initial_tab`.

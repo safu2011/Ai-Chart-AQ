@@ -35,7 +35,7 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('live_chart');
+    AnalyticsService.instance.logScreen('live_chart', context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<LiveChartProvider>().fetchData();
 
@@ -82,6 +82,7 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
 
     context.read<AnalysisProvider>().reset();
     if (!mounted) return;
+    AnalyticsService.instance.cta('live_chart_analyze');
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnalysisResultScreen(imageFile: file),
@@ -162,6 +163,18 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
                 _buildPairLists(favorites, recents)
               else ...[
                   _buildTimeframeBar(interval),
+                  if (liveChart.candlesFromCache)
+                    Container(
+                      width: double.infinity,
+                      color: AppColors.gold.withOpacity(0.12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      child: const Text(
+                        'Offline: showing the last saved candles',
+                        style: TextStyle(
+                            fontSize: 11, color: AppColors.textSecondary),
+                      ),
+                    ),
                   Expanded(
                     child: candleState == LoadState.loading
                         ? const Center(
@@ -436,8 +449,10 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
   }
 
   void _openFullscreen(List<CandleData> candles) {
+    AnalyticsService.instance.cta('live_chart_fullscreen');
     Navigator.of(context).push(
       PageRouteBuilder(
+        settings: const RouteSettings(name: '/fullscreen-chart'),
         opaque: false,
         barrierColor: Colors.black,
         pageBuilder: (_, __, ___) => _FullscreenChartView(candles: candles),
@@ -657,7 +672,6 @@ class _FullscreenChartView extends StatelessWidget {
                     TextStyle(color: AppColors.textSecondary)))
                 : Candlesticks(
               candles: chartCandles,
-              actions: const [],
             ),
           ),
           Positioned(

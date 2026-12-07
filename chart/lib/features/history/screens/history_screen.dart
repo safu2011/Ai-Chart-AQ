@@ -10,6 +10,7 @@ import '../../../widgets/shared_widgets.dart';
 import '../../providers.dart';
 import '../../../providers/ads_provider.dart';
 import '../../../services/analytics_service.dart';
+import 'compare_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
@@ -21,10 +22,40 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   Widget? _adWidget;
 
+  /// Compare mode: pick exactly two analyses to view side by side.
+  bool _compareMode = false;
+  final List<ChartAnalysis> _picked = [];
+
+  void _toggleCompare() => setState(() {
+        _compareMode = !_compareMode;
+        _picked.clear();
+      });
+
+  void _onPick(ChartAnalysis a) {
+    setState(() {
+      final i = _picked.indexWhere((p) => p.id == a.id);
+      if (i >= 0) {
+        _picked.removeAt(i);
+      } else if (_picked.length < 2) {
+        _picked.add(a);
+      }
+    });
+    if (_picked.length == 2) {
+      final pair = List<ChartAnalysis>.of(_picked);
+      AnalyticsService.instance.logEvent('compare_analyses', {});
+      Navigator.of(context)
+          .push(MaterialPageRoute(
+              builder: (_) => CompareScreen(a: pair[0], b: pair[1])))
+          .then((_) {
+        if (mounted) setState(() => _picked.clear());
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    AnalyticsService.instance.logScreen('history');
+    AnalyticsService.instance.logScreen('history', context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<HistoryProvider>().load();
       if (!context.read<SubscriptionProvider>().isPro) {
@@ -47,7 +78,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
         title: 'Analysis History',
         actions: [
           if (historyProv.loadState == LoadState.loaded &&
-              historyProv.items.isNotEmpty)
+              historyProv.items.length >= 2)
+            TextButton(
+              onPressed: _toggleCompare,
+              child: Text(_compareMode ? 'Cancel' : 'Compare',
+                  style: const TextStyle(
+                      color: AppColors.textSecondary, fontSize: 13)),
+            ),
+          if (historyProv.loadState == LoadState.loaded &&
+              historyProv.items.isNotEmpty &&
+              !_compareMode)
             TextButton(
               onPressed: () => _clearAll(context),
               child: const Text('Clear All',
@@ -91,12 +131,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 'Upload or capture a chart to get your first AI analysis.',
           );
         }
+        final items = historyProv.items;
         return ListView.separated(
           padding: const EdgeInsets.all(Insets.md),
-          itemCount: historyProv.items.length,
+          itemCount: items.length + 1,
           separatorBuilder: (_, __) => const SizedBox(height: Insets.sm),
-          itemBuilder: (context, i) =>
-              _HistoryItem(analysis: historyProv.items[i]),
+          itemBuilder: (context, i) => i == 0
+              ? (_compareMode
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: Insets.sm),
+                      child: Text('Tap two analyses to compare them.',
+                          style: TextStyle(
+                              fontSize: 12, color: AppColors.textSecondary)),
+                    )
+                  : _InsightsCard(items: items))
+              : _HistoryItem(
+                  analysis: items[i - 1],
+                  selectMode: _compareMode,
+                  selected: _picked.any((p) => p.id == items[i - 1].id),
+                  onSelect: () => _onPick(items[i - 1]),
+                ),
         );
     }
   }
@@ -136,7 +190,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
 class _HistoryItem extends StatelessWidget {
   final ChartAnalysis analysis;
-  const _HistoryItem({required this.analysis});
+  final bool selectMode;
+  final bool selected;
+  final VoidCallback? onSelect;
+  const _HistoryItem({
+    required this.analysis,
+    this.selectMode = false,
+    this.selected = false,
+    this.onSelect,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -148,7 +210,9 @@ class _HistoryItem extends StatelessWidget {
 
     return Dismissible(
       key: ValueKey(analysis.id),
-      direction: DismissDirection.endToStart,
+      direction: selectMode
+          ? DismissDirection.none
+          : DismissDirection.endToStart,
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: Insets.md),
@@ -161,13 +225,15 @@ class _HistoryItem extends StatelessWidget {
       confirmDismiss: (_) => _confirmDelete(context),
       onDismissed: (_) => context.read<HistoryProvider>().delete(analysis.id),
       child: GestureDetector(
-        onTap: () => _openDetail(context),
+        onTap: selectMode ? onSelect : () => _openDetail(context),
         child: Container(
           padding: const EdgeInsets.all(Insets.md),
           decoration: BoxDecoration(
             color: AppColors.card,
             borderRadius: BorderRadius.circular(Radii.lg),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(
+                color: selected ? AppColors.gold : AppColors.border,
+                width: selected ? 2 : 1),
           ),
           child: Row(
             children: [
@@ -214,7 +280,10 @@ class _HistoryItem extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text(analysis.pair,
+                        Text(
+                            analysis.timeframe.isEmpty
+                                ? analysis.pair
+                                : '${analysis.pair} · ${analysis.timeframe}',
                             style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
@@ -505,6 +574,87 @@ class _FullScreenImageViewState extends State<_FullScreenImageView> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+
+/// Summary of the user's recent analyses: totals, sentiment split and the
+/// pair they analyse most. Pure local computation, no network or cost.
+class _InsightsCard extends StatelessWidget {
+  final List<ChartAnalysis> items;
+  const _InsightsCard({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    final valid = items.where((a) => !a.isInvalidImage).toList();
+    if (valid.isEmpty) return const SizedBox.shrink();
+
+    final weekAgo = DateTime.now().subtract(const Duration(days: 7));
+    final thisWeek = valid.where((a) => a.timestamp.isAfter(weekAgo)).length;
+    final bull = valid.where((a) => a.sentiment == 'Bullish').length;
+    final bear = valid.where((a) => a.sentiment == 'Bearish').length;
+
+    final counts = <String, int>{};
+    for (final a in valid) {
+      final p = a.pair.trim();
+      if (p.isEmpty || p.toLowerCase() == 'unknown') continue;
+      counts[p] = (counts[p] ?? 0) + 1;
+    }
+    String? topPair;
+    var topCount = 0;
+    counts.forEach((k, v) {
+      if (v > topCount) {
+        topPair = k;
+        topCount = v;
+      }
+    });
+
+    final gold = AppTheme.gold(context);
+    Widget stat(String value, String label) => Expanded(
+          child: Column(
+            children: [
+              Text(value,
+                  style: TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w800, color: gold)),
+              const SizedBox(height: 2),
+              Text(label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 11, color: AppColors.textSecondary)),
+            ],
+          ),
+        );
+
+    return Container(
+      padding: const EdgeInsets.all(Insets.md),
+      decoration: BoxDecoration(
+        color: gold.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(Radii.lg),
+        border: Border.all(color: gold.withOpacity(0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Your insights',
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: gold)),
+          const SizedBox(height: Insets.sm),
+          Row(
+            children: [
+              stat('${valid.length}', 'Analyses'),
+              stat('$thisWeek', 'This week'),
+              stat('$bull / $bear', 'Bullish / Bearish'),
+            ],
+          ),
+          if (topPair != null) ...[
+            const SizedBox(height: Insets.sm),
+            Text('Most analysed: $topPair ($topCount)',
+                style: const TextStyle(
+                    fontSize: 12, color: AppColors.textSecondary)),
+          ],
+        ],
       ),
     );
   }

@@ -17,6 +17,7 @@ import 'providers/ads_provider.dart';
 import 'services/alerts_background.dart';
 import 'services/alerts_service.dart';
 import 'services/analytics_service.dart';
+import 'services/screen_tracker.dart';
 import 'services/subscription_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -46,9 +47,9 @@ Future<void> main() async {
   // (previously only native Android crashes were captured).
   await FirebaseCrashlytics.instance
       .setCrashlyticsCollectionEnabled(!kDebugMode);
-  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterError;
   PlatformDispatcher.instance.onError = (error, stack) {
-    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+    FirebaseCrashlytics.instance.recordError(error, stack, fatal: false);
     return true;
   };
 
@@ -174,37 +175,16 @@ class _AiChartAnalyzerAppState extends State<AiChartAnalyzerApp> {
         darkTheme: AppTheme.dark,
         themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
         navigatorKey: navigatorKey,
-        // Runs the interstitial counter check on every screen change
-        // (forward and backward) across the whole app.
-        navigatorObservers: [AdNavigatorObserver()],
-        // Wrap the whole app so every tap anywhere counts toward the
-        // "interstitial every 3 clicks" rule (userInteractionCounterLimit).
-        // loadAndShowInterstitialAd already handles the counting, the
-        // per-ad-slot timer gate, and re-preloading — this just feeds it taps.
-        builder: (context, child) => _GlobalInterstitialClickCounter(
+        // Interstitial counter (every 3rd screen change, forward or back) and
+        // screen analytics (enter / exit / time on screen) both watch every
+        // page route.
+        navigatorObservers: [AdNavigatorObserver(), ScreenTracker.instance],
+        // Observes taps and scroll depth on every screen for analytics.
+        builder: (context, child) => ScreenInteractionListener(
           child: child ?? const SizedBox.shrink(),
         ),
         home: const SplashScreen(),
       ),
-    );
-  }
-}
-
-/// Counts taps anywhere in the app and asks AdsProvider to show an
-/// interstitial every N clicks (N = userInteractionCounterLimit, currently 3).
-/// AdsProvider itself decides whether enough taps/time have passed.
-class _GlobalInterstitialClickCounter extends StatelessWidget {
-  final Widget child;
-  const _GlobalInterstitialClickCounter({required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerUp: (_) {
-       // AdsProvider.getProvider().loadAndShowInterstitialAd(() {});
-      },
-      child: child,
     );
   }
 }
