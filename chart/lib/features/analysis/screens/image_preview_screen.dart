@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:provider/provider.dart';
 import 'package:flutter/rendering.dart';
 import 'package:image_picker/image_picker.dart';
@@ -223,12 +224,23 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     );
   }
 
+  bool _picking = false;
+
   Future<void> _addTimeframe() async {
-    if (_extraImages.length >= 2) return;
-    final x = await ImagePicker().pickImage(
-        source: ImageSource.gallery, imageQuality: 90);
+    if (_extraImages.length >= 2 || _picking) return;
+    _picking = true;
+    XFile? x;
+    try {
+      x = await ImagePicker()
+          .pickImage(source: ImageSource.gallery, imageQuality: 90);
+    } on PlatformException catch (e) {
+      debugPrint('MyLog add timeframe pick failed: ${e.code}');
+      return;
+    } finally {
+      _picking = false;
+    }
     if (x == null || !mounted) return;
-    setState(() => _extraImages.add(File(x.path)));
+    setState(() => _extraImages.add(File(x!.path)));
     AnalyticsService.instance
         .logEvent('multi_timeframe_added', {'count': _extraImages.length});
   }

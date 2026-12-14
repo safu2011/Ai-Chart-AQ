@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -312,7 +313,28 @@ class _HomeScreenState extends State<HomeScreen>
 
   // ── Credit-gated image pick ───────────────────────────────────────────────
 
+  /// True while a pick (including the credit check before it) is running, so
+  /// a double tap can't open the system picker twice — the second call made
+  /// image_picker throw PlatformException(already_active).
+  bool _picking = false;
+
   Future<void> _pickImage(ImageSource source) async {
+    if (_picking) return;
+    _picking = true;
+    try {
+      await _pickImageInner(source);
+    } on PlatformException catch (e) {
+      debugPrint('MyLog image pick failed: ${e.code}');
+      if (e.code != 'already_active' && mounted) {
+        AppConstants.showErrorToast(
+            context, 'Could not open the picker. Please try again.');
+      }
+    } finally {
+      _picking = false;
+    }
+  }
+
+  Future<void> _pickImageInner(ImageSource source) async {
     final analytics = AnalyticsService.instance;
     final src = source == ImageSource.camera ? 'camera' : 'gallery';
     analytics.imageSourceSelected(src);

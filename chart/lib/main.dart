@@ -47,9 +47,19 @@ Future<void> main() async {
   // (previously only native Android crashes were captured).
   await FirebaseCrashlytics.instance
       .setCrashlyticsCollectionEnabled(!kDebugMode);
-  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterError;
+  // google_fonts downloads Inter on first use; a dropped connection throws
+  // "Failed to load font". The text falls back to the default font and retries
+  // next launch, so it is neither a crash nor worth reporting.
+  bool isFontFetchNoise(Object error) =>
+      error.toString().contains('Failed to load font');
+  FlutterError.onError = (details) {
+    if (isFontFetchNoise(details.exception)) return;
+    FirebaseCrashlytics.instance.recordFlutterError(details);
+  };
   PlatformDispatcher.instance.onError = (error, stack) {
-    FirebaseCrashlytics.instance.recordError(error, stack, fatal: false);
+    if (!isFontFetchNoise(error)) {
+      FirebaseCrashlytics.instance.recordError(error, stack, fatal: false);
+    }
     return true;
   };
 
