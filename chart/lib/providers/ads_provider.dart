@@ -162,6 +162,7 @@ class AdsProvider extends ChangeNotifier {
   AppOpenAdManager? appOpenAdManager;
 
   InterstitialAd? _interstitialAd;
+  DateTime? _interstitialLoadedAt;
   RewardedAd? rewardedAd;
 
   // Preloaded native ad for the home screen (requirement: pre-load
@@ -394,6 +395,15 @@ class AdsProvider extends ChangeNotifier {
   }
 
   // ── Interstitial ───────────────────────────────────────────────────────────
+  /// True when a loaded interstitial is in memory and still valid. AdMob
+  /// interstitials expire after 1 hour; showing an expired one fails (a
+  /// matched request with no impression), so treat >55 min as stale.
+  bool get _hasFreshInterstitial =>
+      _interstitialAd != null &&
+      _interstitialLoadedAt != null &&
+      DateTime.now().difference(_interstitialLoadedAt!) <
+          const Duration(minutes: 55);
+
   void loadInterstitialAd(Function? functionToTrigger, {String? adId}) {
     debugPrint("MyLog loadInterstitialAd called SHOW_ADS= $SHOW_ADS");
     if (SHOW_ADS) {
@@ -405,6 +415,16 @@ class AdsProvider extends ChangeNotifier {
         if (functionToTrigger != null) functionToTrigger();
         return;
       }
+      // An interstitial is already waiting in memory: a preload request must
+      // not fetch (and overwrite) another one. Previously every call here
+      // requested a fresh ad and silently discarded the loaded one, which is
+      // why requests were ~7x the impressions.
+      if (functionToTrigger == null && _hasFreshInterstitial) return;
+      // Expired (>55 min old) ad: drop it before loading a replacement.
+      if (_interstitialAd != null && !_hasFreshInterstitial) {
+        _interstitialAd!.dispose();
+        _interstitialAd = null;
+      }
       isInterstitialAdLoading = true;
       debugPrint("MyLog INTERSTITIAL AD LOADING");
       InterstitialAd.load(
@@ -415,7 +435,9 @@ class AdsProvider extends ChangeNotifier {
             debugPrint("MyLog INTERSTITIAL AD LOADED");
             adLoadedCount++;
             isInterstitialAdLoading = false;
+            _interstitialAd?.dispose();
             _interstitialAd = ad;
+            _interstitialLoadedAt = DateTime.now();
             _interstitialAd!.setImmersiveMode(true);
             if (functionToTrigger != null) {
               final ctx = navigatorKey.currentContext;
@@ -475,7 +497,7 @@ class AdsProvider extends ChangeNotifier {
       if (userInteractionCounter >= userInteractionCounterLimit &&
           lastAdShownTimeInSeconds > interstital_timer_in_seconds) {
         if (!isInterstitialAdLoading && adLoadedCount < adLoadedLimit) {
-          if (_interstitialAd == null) {
+          if (!_hasFreshInterstitial) {
             loadInterstitialAd(functionToTrigger, adId: adId);
           } else {
             // Timer(
@@ -563,9 +585,13 @@ class AdsProvider extends ChangeNotifier {
   bool get canOfferRewardedCredit =>
       SHOW_ADS && adsShownCounter <= ads_show_counter_limit;
 
+  /// Set by EarnCreditCard: true once today's free-credit cap is reached, so
+  /// we stop requesting rewarded ads that can't be shown.
+  bool rewardedDailyCapReached = false;
+
   /// Preloads the rewarded ad so the button feels instant.
   void preloadRewardedForCredit() {
-    if (!canOfferRewardedCredit) return;
+    if (!canOfferRewardedCredit || rewardedDailyCapReached) return;
     if (_creditRewardedAd != null || _creditRewardedLoading) return;
     _creditRewardedLoading = true;
     RewardedAd.load(
@@ -617,8 +643,9 @@ class AdsProvider extends ChangeNotifier {
       },
       onAdDismissedFullScreenContent: (RewardedAd ad) async {
         ad.dispose();
-        // Keep the next one ready for the second ad of the pair.
-        preloadRewardedForCredit();
+        // The next ad is preloaded by EarnCreditCard once it knows whether
+        // today's cap was reached (preloading here wasted a request on the
+        // last ad of the day).
         await Future.delayed(const Duration(seconds: 1));
         AppOpenAdManager.showAppOpenAd = true;
         if (!completer.isCompleted) completer.complete(earned);

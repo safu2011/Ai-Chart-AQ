@@ -343,6 +343,13 @@ class _AnalysisResultScreenState extends State<AnalysisResultScreen> {
           _buildMarkdownCard(icon: Icons.summarize_outlined, title: 'Overall Summary',
               color: AppColors.blue, content: result.summary),
           const SizedBox(height: Insets.sm),
+          // "analysis_result_screen_middle" ad slot. The ad is requested in
+          // initState but was never placed in the tree, so it was loaded and
+          // matched without ever being shown (0% show rate).
+          if (_adWidget != null) ...[
+            Center(child: _adWidget!),
+            const SizedBox(height: Insets.sm),
+          ],
           _buildMarkdownCard(icon: Icons.layers_outlined, title: 'Key Levels',
               color: AppColors.gold, content: result.keyLevels),
           const SizedBox(height: Insets.sm),
