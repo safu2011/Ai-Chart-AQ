@@ -55,7 +55,7 @@ kotlin {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
-
+0
 
 dependencies {
     // Core library desugaring (flutter_local_notifications)
