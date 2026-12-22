@@ -19,6 +19,8 @@ import 'services/alerts_service.dart';
 import 'services/analytics_service.dart';
 import 'services/screen_tracker.dart';
 import 'services/subscription_service.dart';
+import 'services/update_service.dart';
+import 'widgets/update_gate.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -142,6 +144,10 @@ class _AiChartAnalyzerAppState extends State<AiChartAnalyzerApp> {
       if (mounted) context.read<AlertsProvider>().checkAlerts();
     });
 
+    // Force-update: load installed build + cached Remote Config thresholds
+    // (the fresh values are applied by AdsProvider after its RC fetch).
+    unawaited(UpdateService.instance.init());
+
     // Initialize AdsProvider: gathers consent, fetches Remote Config,
     // and loads the first interstitial / app-open ad.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -190,8 +196,10 @@ class _AiChartAnalyzerAppState extends State<AiChartAnalyzerApp> {
         // page route.
         navigatorObservers: [AdNavigatorObserver(), ScreenTracker.instance],
         // Observes taps and scroll depth on every screen for analytics.
-        builder: (context, child) => ScreenInteractionListener(
-          child: child ?? const SizedBox.shrink(),
+        builder: (context, child) => UpdateGate(
+          child: ScreenInteractionListener(
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
         home: const SplashScreen(),
       ),

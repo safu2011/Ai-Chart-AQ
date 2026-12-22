@@ -15,6 +15,7 @@ import '../core/constants/app_constants.dart';
 import '../features/providers.dart';
 import '../main.dart';
 import '../services/remote_config_service.dart';
+import '../services/update_service.dart';
 
 // ─── SharedPreferences keys ───────────────────────────────────────────────────
 const String _kShowAds = 'rc_show_ads';
@@ -245,8 +246,10 @@ class AdsProvider extends ChangeNotifier {
     }
     _consentAllowsAds = true;
     if (SHOW_ADS) {
-      // Interstitial preload only — no app-open ad on cold start.
-      loadInterstitialAd(null);
+      // No interstitial preload here: it was requested on every launch and
+      // wasted whenever the session ended before the 3rd screen change.
+      // The interstitial is now preloaded only when the counter reaches
+      // limit-1 (see loadAndShowInterstitialAd).
       final ctx = navigatorKey.currentContext;
       if (ctx != null) preloadHomeScreenNativeAd(ctx);
     }
@@ -455,10 +458,8 @@ class AdsProvider extends ChangeNotifier {
             if (functionToTrigger != null) {
               showInterstitialAd(
                   navigatorKey.currentContext!, functionToTrigger);
-            } else {
-              // Preload retry — keep trying to have one ready app-wide.
-              Timer(const Duration(seconds: 15), () => loadInterstitialAd(null));
             }
+            // No retry timer: the next screen-change preload retries naturally.
           },
         ),
       );
@@ -549,9 +550,8 @@ class AdsProvider extends ChangeNotifier {
         userInteractionCounter = 0;
         functionToTrigger();
         lastInterstitialAdShownDateTime = DateTime.now();
-        // Keep an interstitial preloaded at all times (requirement: pre-load
-        // interstitial ad for entire app).
-        loadInterstitialAd(null);
+        // Next interstitial is preloaded when the counter reaches limit-1,
+        // not here (the last one of a session would never be shown).
         await Future.delayed(const Duration(seconds: 1));
         AppOpenAdManager.showAppOpenAd = true;
       },
@@ -561,7 +561,6 @@ class AdsProvider extends ChangeNotifier {
         if (kDebugMode) debugPrint('$ad onAdFailedToShowFullScreenContent: $error');
         ad.dispose();
         functionToTrigger();
-        loadInterstitialAd(null);
         await Future.delayed(const Duration(seconds: 1));
         AppOpenAdManager.showAppOpenAd = true;
       },
@@ -785,59 +784,54 @@ class AdsProvider extends ChangeNotifier {
 
     // If a preloaded home-screen native ad is ready, show it instantly instead
     // of waiting on a fresh load.
-    if (_preloadedHomeNativeAd != null) {
-      final ad = _preloadedHomeNativeAd!;
-      _preloadedHomeNativeAd = null;
-      return Container(
+    final preloaded = _preloadedHomeNativeAd;
+    _preloadedHomeNativeAd = null;
+
+    return _ManagedAd<NativeAd>(
+      preloaded: preloaded,
+      load: () => _loadCustomNativeAd(ctx, androidNativeId),
+      placeholder: (context) {
+        final isDark = ThemeProvider.getProvider().isDark;
+        return Container(
+          height: 180,
+          width: width,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? const [Color(0xFF1A1F2E), Color(0xFF0F1520)]
+                  : const [Color(0xFFFFFFFF), Color(0xFFF0F4FF)],
+            ),
+            borderRadius: BorderRadius.circular(Radii.xl),
+            border: Border.all(
+                color: isDark
+                    ? AppColorsDark.borderGlow
+                    : AppColorsLight.borderGlow),
+            boxShadow: [
+              BoxShadow(
+                  color: AppTheme.gold(navigatorKey.currentContext!)
+                      .withOpacity(0.06),
+                  blurRadius: 30,
+                  offset: const Offset(0, 10))
+            ],
+          ),
+          child: Center(
+            child: Text(
+              "Loading ad content...",
+              style: TextStyle(
+                  color: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1F2E),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12),
+            ),
+          ),
+        );
+      },
+      builder: (context, ad) => Container(
         width: width,
         height: 180,
         child: AdWidget(ad: ad),
-      );
-    }
-
-    return FutureBuilder<NativeAd?>(
-      future:
-          _loadCustomNativeAd(ctx, AdsProvider.getProvider().androidNativeId),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            height: 180,
-            width: width,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: ThemeProvider.getProvider().isDark
-                    ? const [Color(0xFF1A1F2E), Color(0xFF0F1520)]
-                    : const [Color(0xFFFFFFFF), Color(0xFFF0F4FF)],
-              ),
-              borderRadius: BorderRadius.circular(Radii.xl),
-              border: Border.all(color: ThemeProvider.getProvider().isDark ? AppColorsDark.borderGlow : AppColorsLight.borderGlow),
-              boxShadow: [
-                BoxShadow(
-                    color: AppTheme.gold(navigatorKey.currentContext!).withOpacity(0.06),
-                    blurRadius: 30,
-                    offset: const Offset(0, 10))
-              ],
-            ),
-            child: Center(
-              child: Text(
-                "Loading ad content...",
-                style: TextStyle(
-                    color: ThemeProvider.getProvider().isDark ? Color(0xFFFFFFFF) : Color(0xFF1A1F2E),
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12),
-              ),
-            ),
-          );
-        }
-        if (snapshot.data == null) return const SizedBox();
-        return Container(
-          width: width,
-          height: 180,
-          child: AdWidget(ad: snapshot.data!),
-        );
-      },
+      ),
     );
   }
 
@@ -872,12 +866,9 @@ class AdsProvider extends ChangeNotifier {
   Widget getSmallNativeAdWidget(BuildContext ctx, double width,
       bool adHorizontalPadding, bool adBottomPadding) {
     if (!SHOW_ADS) return const SizedBox();
-    return FutureBuilder<NativeAd?>(
-      future: _loadNativeAd(
-          ctx, AdsProvider.getProvider().androidNativeId, TemplateType.small),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
+    return _ManagedAd<NativeAd>(
+      load: () => _loadNativeAd(ctx, androidNativeId, TemplateType.small),
+      placeholder: (context) => Container(
             height: 120,
             width: width,
             margin: const EdgeInsets.symmetric(horizontal: 6),
@@ -893,33 +884,27 @@ class AdsProvider extends ChangeNotifier {
                       fontWeight: FontWeight.w600,
                       fontSize: 12)),
             ),
-          );
-        }
-        if (snapshot.data == null) return const SizedBox();
-        return Container(
-          height: 120,
-          width: width,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(6.0),
-            border: Border.all(color: Colors.grey.withOpacity(0.3)),
-            color: Colors.transparent,
           ),
-          child: Center(child: AdWidget(ad: snapshot.data!)),
-        );
-      },
+      builder: (context, ad) => Container(
+        height: 120,
+        width: width,
+        margin: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6.0),
+          border: Border.all(color: Colors.grey.withOpacity(0.3)),
+          color: Colors.transparent,
+        ),
+        child: Center(child: AdWidget(ad: ad)),
+      ),
     );
   }
 
   Widget getMediumNativeAdWidget(BuildContext ctx, double width,
       bool adHorizontalPadding, bool adBottomPadding) {
     if (!SHOW_ADS) return const SizedBox();
-    return FutureBuilder<NativeAd?>(
-      future: _loadNativeAd(
-          ctx, AdsProvider.getProvider().androidNativeId, TemplateType.medium),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
+    return _ManagedAd<NativeAd>(
+      load: () => _loadNativeAd(ctx, androidNativeId, TemplateType.medium),
+      placeholder: (context) => Container(
             height: 355,
             width: width,
             margin: const EdgeInsets.symmetric(horizontal: 6),
@@ -935,25 +920,22 @@ class AdsProvider extends ChangeNotifier {
                       fontWeight: FontWeight.w600,
                       fontSize: 12)),
             ),
-          );
-        }
-        if (snapshot.data == null) return const SizedBox();
-        return Container(
-          height: 355,
-          width: width,
-          margin: EdgeInsetsDirectional.only(
-            bottom: adBottomPadding ? 16 : 0,
-            start: 6,
-            end: 6,
           ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(6.0),
-            border: Border.all(color: Colors.grey.withOpacity(0.3)),
-            color: Colors.transparent,
-          ),
-          child: AdWidget(ad: snapshot.data!),
-        );
-      },
+      builder: (context, ad) => Container(
+        height: 355,
+        width: width,
+        margin: EdgeInsetsDirectional.only(
+          bottom: adBottomPadding ? 16 : 0,
+          start: 6,
+          end: 6,
+        ),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6.0),
+          border: Border.all(color: Colors.grey.withOpacity(0.3)),
+          color: Colors.transparent,
+        ),
+        child: AdWidget(ad: ad),
+      ),
     );
   }
 
@@ -997,29 +979,24 @@ class AdsProvider extends ChangeNotifier {
   // ── Banner ads ─────────────────────────────────────────────────────────────
   Widget getFullBannerAd(BuildContext ctx, double width) {
     if (!SHOW_ADS) return const SizedBox();
-    return FutureBuilder<BannerAd?>(
-      future: _loadBannerAd(
-          ctx, AdsProvider.getProvider().androidBannerId, AdSize.fullBanner),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            height: 70,
-            width: width,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(6.0),
-              border: Border.all(color: Colors.grey.withOpacity(0.3)),
-              color: Colors.white,
-            ),
-            child: const Center(
-                child: Text("Fetching ad content…",
-                    style: TextStyle(
-                        color: Colors.grey,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12))),
-          );
-        }
-        if (snapshot.data == null) return const SizedBox();
-        final bannerAd = snapshot.data!;
+    return _ManagedAd<BannerAd>(
+      load: () => _loadBannerAd(ctx, androidBannerId, AdSize.fullBanner),
+      placeholder: (context) => Container(
+        height: 70,
+        width: width,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6.0),
+          border: Border.all(color: Colors.grey.withOpacity(0.3)),
+          color: Colors.white,
+        ),
+        child: const Center(
+            child: Text("Fetching ad content…",
+                style: TextStyle(
+                    color: Colors.grey,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12))),
+      ),
+      builder: (context, bannerAd) {
         var height = bannerAd.size.height.toDouble();
         if (height < 0) height = 70;
         return Container(
@@ -1038,29 +1015,24 @@ class AdsProvider extends ChangeNotifier {
 
   Widget getLargeBannerAd(BuildContext ctx, double width) {
     if (!SHOW_ADS) return const SizedBox();
-    return FutureBuilder<BannerAd?>(
-      future: _loadBannerAd(
-          ctx, AdsProvider.getProvider().androidBannerId, AdSize.largeBanner),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            height: 100,
-            width: width,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(6.0),
-              border: Border.all(color: Colors.grey.withOpacity(0.3)),
-              color: Colors.white,
-            ),
-            child: const Center(
-                child: Text("Fetching ad content…",
-                    style: TextStyle(
-                        color: Colors.grey,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12))),
-          );
-        }
-        if (snapshot.data == null) return const SizedBox();
-        final bannerAd = snapshot.data!;
+    return _ManagedAd<BannerAd>(
+      load: () => _loadBannerAd(ctx, androidBannerId, AdSize.largeBanner),
+      placeholder: (context) => Container(
+        height: 100,
+        width: width,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6.0),
+          border: Border.all(color: Colors.grey.withOpacity(0.3)),
+          color: Colors.white,
+        ),
+        child: const Center(
+            child: Text("Fetching ad content…",
+                style: TextStyle(
+                    color: Colors.grey,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12))),
+      ),
+      builder: (context, bannerAd) {
         var height = bannerAd.size.height.toDouble();
         if (height < 0) height = 100;
         return Container(
@@ -1136,6 +1108,9 @@ class AdsProvider extends ChangeNotifier {
       }
 
       getShowAdsFromRemoteConfig();
+      // Force / optional update thresholds.
+      // ignore: unawaited_futures
+      UpdateService.instance.applyRemote(remoteConfig!);
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kShowAds, _remoteShowAds);
@@ -1205,6 +1180,9 @@ class AdsProvider extends ChangeNotifier {
       _rcAdsConfig: _kLocalAdsConfigJson,
       'SHOW_ADS': true,
       'show_remote_paywall': false,
+      // Force / optional update (0 = off). See UpdateService.
+      UpdateService.minVersionKey: 0,
+      UpdateService.latestVersionKey: 0,
       RemoteConfigService.showCreditsScreenFirstKey:
           RemoteConfigService.showCreditsScreenFirstDefault,
     });
@@ -1564,4 +1542,67 @@ class _AppLifecycleReactorState extends State<AppLifecycleReactor>
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+
+// ─── _ManagedAd ───────────────────────────────────────────────────────────────
+/// Loads a banner / native ad ONCE per widget lifetime and disposes it when
+/// the widget leaves the tree. Replaces the old FutureBuilder, which never
+/// disposed its ads (memory leak, and an ad that finished loading after the
+/// screen was closed was still counted as a matched-but-unshown request).
+class _ManagedAd<T extends Ad> extends StatefulWidget {
+  final T? preloaded;
+  final Future<T?> Function() load;
+  final WidgetBuilder placeholder;
+  final Widget Function(BuildContext, T) builder;
+
+  const _ManagedAd({
+    required this.load,
+    required this.placeholder,
+    required this.builder,
+    this.preloaded,
+    super.key,
+  });
+
+  @override
+  State<_ManagedAd<T>> createState() => _ManagedAdState<T>();
+}
+
+class _ManagedAdState<T extends Ad> extends State<_ManagedAd<T>> {
+  T? _ad;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.preloaded != null) {
+      _ad = widget.preloaded;
+    } else {
+      widget.load().then((ad) {
+        if (!mounted) {
+          ad?.dispose(); // screen closed before the ad arrived
+          return;
+        }
+        setState(() {
+          _ad = ad;
+          _failed = ad == null;
+        });
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ad?.dispose();
+    _ad = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return const SizedBox();
+    final ad = _ad;
+    if (ad == null) return widget.placeholder(context);
+    return widget.builder(context, ad);
+  }
 }

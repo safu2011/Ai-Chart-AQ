@@ -42,7 +42,8 @@ class _EarnCreditCardState extends State<EarnCreditCard> {
     final ads = AdsProvider.getProvider();
     ads.rewardedDailyCapReached = progress.capReached;
     if (!progress.capReached && ads.canOfferRewardedCredit) {
-      ads.preloadRewardedForCredit();
+      // Not preloaded here any more: only users who tap "watch" ever see
+      // the ad, so showRewardedForCredit() loads it on demand.
       if (!_viewLogged) {
         _viewLogged = true;
         AnalyticsService.instance.rewardedOfferView(widget.source);
@@ -83,9 +84,6 @@ class _EarnCreditCardState extends State<EarnCreditCard> {
         adsWatched: progress.adsWatched, granted: progress.creditGranted);
     if (progress.capReached) analytics.rewardedCapReached();
     ads.rewardedDailyCapReached = progress.capReached;
-    // Keep the next ad ready for the second ad of the pair, but only while
-    // today's cap still allows another one.
-    if (!progress.capReached) ads.preloadRewardedForCredit();
     await sub.reloadBalances();
     if (!mounted) return;
     setState(() {
