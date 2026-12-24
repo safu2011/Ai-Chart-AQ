@@ -163,7 +163,9 @@ class _ActiveAlertsTab extends StatelessWidget {
       );
     }
 
-    if (alertsProv.activeAlerts.isEmpty) {
+    // Paused alerts stay listed here so they can be switched back on.
+    final alerts = alertsProv.pendingAlerts;
+    if (alerts.isEmpty) {
       return const EmptyStateWidget(
         icon: Icons.notifications_none_rounded,
         title: 'No Active Alerts',
@@ -173,11 +175,11 @@ class _ActiveAlertsTab extends StatelessWidget {
 
     return ListView.separated(
       padding: const EdgeInsets.all(Insets.md),
-      itemCount: alertsProv.activeAlerts.length,
+      itemCount: alerts.length,
       separatorBuilder: (_, __) => const SizedBox(height: Insets.sm),
       itemBuilder: (ctx, i) => _AlertTile(
-        alert: alertsProv.activeAlerts[i],
-        isActive: true,
+        alert: alerts[i],
+        showToggle: true,
       ),
     );
   }
@@ -204,7 +206,7 @@ class _TriggeredAlertsTab extends StatelessWidget {
       separatorBuilder: (_, __) => const SizedBox(height: Insets.sm),
       itemBuilder: (ctx, i) => _AlertTile(
         alert: alertsProv.triggeredAlerts[i],
-        isActive: false,
+        showToggle: false,
       ),
     );
   }
@@ -214,11 +216,14 @@ class _TriggeredAlertsTab extends StatelessWidget {
 
 class _AlertTile extends StatelessWidget {
   final PriceAlert alert;
-  final bool isActive;
-  const _AlertTile({required this.alert, required this.isActive});
+
+  /// True for alerts that have not fired yet (active or paused).
+  final bool showToggle;
+  const _AlertTile({required this.alert, required this.showToggle});
 
   @override
   Widget build(BuildContext context) {
+    final isActive = alert.isActive;
     final gold     = AppTheme.gold(context);
     final emerald  = AppTheme.emerald(context);
     final red      = AppTheme.red(context);
@@ -297,7 +302,12 @@ class _AlertTile extends StatelessWidget {
                       color: isActive ? AppTheme.textSecondary(context) : AppTheme.textMuted(context),
                     ),
                   ),
-                  if (!isActive && alert.triggeredAt != null)
+                  if (showToggle && !isActive)
+                    Text(
+                      'Paused',
+                      style: TextStyle(fontSize: 10, color: AppTheme.textMuted(context)),
+                    ),
+                  if (!showToggle && alert.triggeredAt != null)
                     Text(
                       'Triggered ${_formatDate(alert.triggeredAt!)}',
                       style: TextStyle(fontSize: 10, color: AppTheme.textMuted(context)),
@@ -305,7 +315,7 @@ class _AlertTile extends StatelessWidget {
                 ],
               ),
             ),
-            if (isActive)
+            if (showToggle)
               GestureDetector(
                 onTap: () => context.read<AlertsProvider>().toggleAlert(alert.id),
                 child: Container(

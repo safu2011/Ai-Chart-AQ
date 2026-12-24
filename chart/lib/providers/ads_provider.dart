@@ -645,6 +645,9 @@ class AdsProvider extends ChangeNotifier {
         // The next ad is preloaded by EarnCreditCard once it knows whether
         // today's cap was reached (preloading here wasted a request on the
         // last ad of the day).
+        // Report an earned reward at once; the wait below only covers a reward
+        // callback that arrives just after the ad closes.
+        if (earned && !completer.isCompleted) completer.complete(true);
         await Future.delayed(const Duration(seconds: 1));
         AppOpenAdManager.showAppOpenAd = true;
         if (!completer.isCompleted) completer.complete(earned);
@@ -784,11 +787,17 @@ class AdsProvider extends ChangeNotifier {
 
     // If a preloaded home-screen native ad is ready, show it instantly instead
     // of waiting on a fresh load.
-    final preloaded = _preloadedHomeNativeAd;
+    var preloaded = _preloadedHomeNativeAd;
     _preloadedHomeNativeAd = null;
 
     return _ManagedAd<NativeAd>(
-      preloaded: preloaded,
+      // Handed over once: if the slot is ever rebuilt from scratch the first
+      // ad has been disposed, so a new one must be loaded.
+      takePreloaded: () {
+        final ad = preloaded;
+        preloaded = null;
+        return ad;
+      },
       load: () => _loadCustomNativeAd(ctx, androidNativeId),
       placeholder: (context) {
         final isDark = ThemeProvider.getProvider().isDark;
@@ -979,11 +988,24 @@ class AdsProvider extends ChangeNotifier {
   // ── Banner ads ─────────────────────────────────────────────────────────────
   Widget getFullBannerAd(BuildContext ctx, double width) {
     if (!SHOW_ADS) return const SizedBox();
-    return _ManagedAd<BannerAd>(
-      load: () => _loadBannerAd(ctx, androidBannerId, AdSize.fullBanner),
+    // Sized to the space the slot really has. The fixed 468x60 "full banner" is
+    // wider than a phone screen, so the SDK refused to display it.
+    return LayoutBuilder(builder: (context, constraints) {
+      final slotWidth =
+          constraints.maxWidth.isFinite ? constraints.maxWidth : width;
+      return _ManagedAd<BannerAd>(
+      load: () async {
+        final size =
+            // Standard (not "large") height: the slot sits between content.
+            // ignore: deprecated_member_use
+            await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+                slotWidth.truncate());
+        if (size == null || !ctx.mounted) return null;
+        return _loadBannerAd(ctx, androidBannerId, size);
+      },
       placeholder: (context) => Container(
-        height: 70,
-        width: width,
+        height: 60,
+        width: slotWidth,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6.0),
           border: Border.all(color: Colors.grey.withOpacity(0.3)),
@@ -997,20 +1019,16 @@ class AdsProvider extends ChangeNotifier {
                     fontSize: 12))),
       ),
       builder: (context, bannerAd) {
-        var height = bannerAd.size.height.toDouble();
-        if (height < 0) height = 70;
-        return Container(
-          height: height,
-          width: width,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(6.0),
-            border: Border.all(color: Colors.grey.withOpacity(0.3)),
-            color: Colors.white,
-          ),
+        // Exactly the ad's size: a border would shrink the ad view and the SDK
+        // hides banners that do not fit.
+        return SizedBox(
+          height: bannerAd.size.height.toDouble(),
+          width: bannerAd.size.width.toDouble(),
           child: AdWidget(ad: bannerAd),
         );
       },
-    );
+      );
+    });
   }
 
   Widget getLargeBannerAd(BuildContext ctx, double width) {
@@ -1195,8 +1213,14 @@ class AdsProvider extends ChangeNotifier {
   }
 
   // ── Main ad widget dispatcher ─────────────────────────────────────────────
+  /// Call once per screen and keep the result: each call is a new ad slot.
+  /// The slot keeps its loaded ad when it moves in a list or scrolls away.
   Widget getAdWidget(int type) {
-    if (!SHOW_ADS) return const SizedBox();
+    if (!SHOW_ADS || type == NO_AD) return const SizedBox();
+    return KeepAliveAdSlot(key: GlobalKey(), child: _buildAdWidget(type));
+  }
+
+  Widget _buildAdWidget(int type) {
     final context = navigatorKey.currentContext;
     if (context == null) return const SizedBox();
     final double width =
@@ -1545,13 +1569,38 @@ class _AppLifecycleReactorState extends State<AppLifecycleReactor>
 }
 
 
+// ─── KeepAliveAdSlot ──────────────────────────────────────────────────────────
+/// Preserves an ad slot's state so its ad is loaded only once per screen.
+/// The GlobalKey given by getAdWidget() lets the slot change position when
+/// cards appear above it; the keep-alive stops lists from discarding it when
+/// it scrolls out of view.
+class KeepAliveAdSlot extends StatefulWidget {
+  final Widget child;
+  const KeepAliveAdSlot({required this.child, super.key});
+
+  @override
+  State<KeepAliveAdSlot> createState() => _KeepAliveAdSlotState();
+}
+
+class _KeepAliveAdSlotState extends State<KeepAliveAdSlot>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 // ─── _ManagedAd ───────────────────────────────────────────────────────────────
 /// Loads a banner / native ad ONCE per widget lifetime and disposes it when
 /// the widget leaves the tree. Replaces the old FutureBuilder, which never
 /// disposed its ads (memory leak, and an ad that finished loading after the
 /// screen was closed was still counted as a matched-but-unshown request).
 class _ManagedAd<T extends Ad> extends StatefulWidget {
-  final T? preloaded;
+  final T? Function()? takePreloaded;
   final Future<T?> Function() load;
   final WidgetBuilder placeholder;
   final Widget Function(BuildContext, T) builder;
@@ -1560,7 +1609,7 @@ class _ManagedAd<T extends Ad> extends StatefulWidget {
     required this.load,
     required this.placeholder,
     required this.builder,
-    this.preloaded,
+    this.takePreloaded,
     super.key,
   });
 
@@ -1575,8 +1624,9 @@ class _ManagedAdState<T extends Ad> extends State<_ManagedAd<T>> {
   @override
   void initState() {
     super.initState();
-    if (widget.preloaded != null) {
-      _ad = widget.preloaded;
+    final preloaded = widget.takePreloaded?.call();
+    if (preloaded != null) {
+      _ad = preloaded;
     } else {
       widget.load().then((ad) {
         if (!mounted) {

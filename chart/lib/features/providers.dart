@@ -372,6 +372,47 @@ class LiveChartProvider extends ChangeNotifier {
     await Future.wait([_fetchCandles(), _fetchTicker()]);
   }
 
+  bool _refreshing = false;
+
+  /// Periodic update of the open chart: no loading state, and a failed request
+  /// keeps the data already on screen. Skipped while a normal load is running.
+  Future<void> refreshSilently() async {
+    if (_refreshing ||
+        _candleState == LoadState.loading ||
+        _tickerState == LoadState.loading) {
+      return;
+    }
+    _refreshing = true;
+    final pair = _selectedPair;
+    final interval = _selectedInterval;
+    try {
+      final results = await Future.wait<Object>([
+        BinanceService.instance
+            .getKlines(symbol: pair, interval: interval, limit: 200),
+        BinanceService.instance.getTicker(pair),
+      ]);
+      // The user switched pair / timeframe while this was in flight.
+      if (pair != _selectedPair || interval != _selectedInterval) return;
+
+      final candles = results[0] as List<CandleData>;
+      if (candles.isEmpty) return;
+      final newCandle = _candles.isEmpty ||
+          _candlesFromCache ||
+          _candles.last.time != candles.last.time;
+      _candles = candles;
+      _candlesFromCache = false;
+      _candleState = LoadState.loaded;
+      _ticker = results[1] as Map<String, dynamic>;
+      _tickerState = LoadState.loaded;
+      if (newCandle) _saveCandleCache(candles);
+      notifyListeners();
+    } catch (_) {
+      // Keep showing the current data; the next tick retries.
+    } finally {
+      _refreshing = false;
+    }
+  }
+
   String get _cacheKey => 'candles_cache_${_selectedPair}_$_selectedInterval';
 
   Future<void> _saveCandleCache(List<CandleData> candles) async {
@@ -798,6 +839,9 @@ class AlertsProvider extends ChangeNotifier {
   List<PriceAlert> get alerts => _alerts;
   List<PriceAlert> get activeAlerts =>
       _alerts.where((a) => a.isActive).toList();
+  /// Alerts that have not fired yet: active ones plus those paused by the user.
+  List<PriceAlert> get pendingAlerts =>
+      _alerts.where((a) => a.isActive || a.triggeredAt == null).toList();
   List<PriceAlert> get triggeredAlerts =>
       _alerts.where((a) => !a.isActive && a.triggeredAt != null).toList();
   bool get isLoading => _isLoading;

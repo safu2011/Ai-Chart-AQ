@@ -80,10 +80,14 @@ class CreditsService {
     }
   }
 
+  /// Latest known progress, shared by every EarnCreditCard so an ad watched
+  /// on one screen updates the cards on the screens underneath it too.
+  final ValueNotifier<RewardedProgress?> rewardedProgress = ValueNotifier(null);
+
   Future<RewardedProgress> getRewardedProgress() async {
     final p = await SharedPreferences.getInstance();
     await _rollRewardDay(p);
-    return RewardedProgress(
+    return rewardedProgress.value = RewardedProgress(
       adsWatched: p.getInt(_kRewardAdsWatched) ?? 0,
       creditsToday: p.getInt(_kRewardCreditsToday) ?? 0,
     );
@@ -98,7 +102,8 @@ class CreditsService {
 
     final creditsToday = p.getInt(_kRewardCreditsToday) ?? 0;
     if (creditsToday >= AppConstants.rewardedCreditsPerDay) {
-      return RewardedProgress(adsWatched: 0, creditsToday: creditsToday);
+      return rewardedProgress.value =
+          RewardedProgress(adsWatched: 0, creditsToday: creditsToday);
     }
 
     var watched = (p.getInt(_kRewardAdsWatched) ?? 0) + 1;
@@ -113,7 +118,7 @@ class CreditsService {
       await p.setInt(_kRewardCreditsToday, newCreditsToday);
     }
     await p.setInt(_kRewardAdsWatched, watched);
-    return RewardedProgress(
+    return rewardedProgress.value = RewardedProgress(
       adsWatched: watched,
       creditsToday: newCreditsToday,
       creditGranted: granted,

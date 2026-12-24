@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:candlesticks/candlesticks.dart';
@@ -24,6 +25,12 @@ class LiveChartScreen extends StatefulWidget {
 }
 
 class _LiveChartScreenState extends State<LiveChartScreen> {
+  /// How often the open chart is refreshed.
+  static const Duration _refreshInterval = Duration(seconds: 5);
+  Timer? _refreshTimer;
+  ModalRoute<dynamic>? _route;
+  bool _fullscreenOpen = false;
+
   final ScreenshotController _screenshotController = ScreenshotController();
   final TextEditingController _searchCtrl = TextEditingController();
   bool _showSearch = false;
@@ -36,6 +43,7 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
   void initState() {
     super.initState();
     AnalyticsService.instance.logScreen('live_chart', context);
+    _refreshTimer = Timer.periodic(_refreshInterval, (_) => _autoRefresh());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<LiveChartProvider>().fetchData();
 
@@ -48,6 +56,29 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
         });
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  /// Refreshes only while the chart is actually visible: not in the
+  /// background, and not underneath another screen.
+  void _autoRefresh() {
+    if (!mounted) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (!_fullscreenOpen && !(_route?.isCurrent ?? true)) return;
+    context.read<LiveChartProvider>().refreshSilently();
   }
 
   void _onSearch(String query) {
@@ -142,8 +173,9 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
               if (_showSearch) _buildSearchBar(),
 
               // ── Native ad for free users (above ticker/chart) ────────────
-              if (!_showSearch && !isPro && _adWidget != null)
-                _adWidget!,
+              // Hidden, not removed, during search so the ad isn't reloaded.
+              if (!isPro && _adWidget != null)
+                Offstage(offstage: _showSearch, child: _adWidget!),
 
               if (!_showSearch)
                 tickerState == LoadState.loading
@@ -429,7 +461,7 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
             top: 8,
             left: 8,
             child: GestureDetector(
-              onTap: () => _openFullscreen(candles),
+              onTap: _openFullscreen,
               child: Container(
                 width: 36,
                 height: 36,
@@ -448,19 +480,21 @@ class _LiveChartScreenState extends State<LiveChartScreen> {
     );
   }
 
-  void _openFullscreen(List<CandleData> candles) {
+  Future<void> _openFullscreen() async {
     AnalyticsService.instance.cta('live_chart_fullscreen');
-    Navigator.of(context).push(
+    _fullscreenOpen = true;
+    await Navigator.of(context).push(
       PageRouteBuilder(
         settings: const RouteSettings(name: '/fullscreen-chart'),
         opaque: false,
         barrierColor: Colors.black,
-        pageBuilder: (_, __, ___) => _FullscreenChartView(candles: candles),
+        pageBuilder: (_, __, ___) => const _FullscreenChartView(),
         transitionsBuilder: (_, anim, __, child) =>
             FadeTransition(opacity: anim, child: child),
         transitionDuration: const Duration(milliseconds: 300),
       ),
     );
+    _fullscreenOpen = false;
   }
 
   Widget _buildSearchBar() {
@@ -642,11 +676,12 @@ class _TickerStat extends StatelessWidget {
 // ── Fullscreen Chart View ─────────────────────────────────────────────────────
 
 class _FullscreenChartView extends StatelessWidget {
-  final List<CandleData> candles;
-  const _FullscreenChartView({required this.candles});
+  const _FullscreenChartView();
 
   @override
   Widget build(BuildContext context) {
+    // Watched so the fullscreen chart follows the periodic refresh too.
+    final candles = context.watch<LiveChartProvider>().candles;
     // The package's interactive Candlesticks widget (pinch-to-zoom/pan) is
     // kept here for free exploration. It requires newest-first ordering.
     final chartCandles = candles.reversed

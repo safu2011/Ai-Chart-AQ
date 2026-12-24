@@ -439,9 +439,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Free daily analyses used',
+                      Text('Lifetime free analyses used',
                           style: TextStyle(fontSize: 10, color: textMuted)),
-                      Text('${AppConstants.freeAnalysesPerDay - subProv.freeRemaining}/${AppConstants.freeAnalysesPerDay}',
+                      Text('${AppConstants.freeAnalysesTotal - subProv.freeRemaining}/${AppConstants.freeAnalysesTotal}',
                           style: TextStyle(fontSize: 10, color: textMuted)),
                     ],
                   ),
@@ -449,8 +449,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(
-                      value: (AppConstants.freeAnalysesPerDay - subProv.freeRemaining) /
-                          AppConstants.freeAnalysesPerDay,
+                      value: (AppConstants.freeAnalysesTotal - subProv.freeRemaining) /
+                          AppConstants.freeAnalysesTotal,
                       minHeight: 6,
                       backgroundColor: AppTheme.neutral(context),
                       valueColor: AlwaysStoppedAnimation(gold),

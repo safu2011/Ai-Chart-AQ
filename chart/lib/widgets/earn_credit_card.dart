@@ -25,20 +25,28 @@ class EarnCreditCard extends StatefulWidget {
 }
 
 class _EarnCreditCardState extends State<EarnCreditCard> {
-  RewardedProgress? _progress;
+  final _progress = CreditsService.instance.rewardedProgress;
   bool _busy = false;
   bool _viewLogged = false;
 
   @override
   void initState() {
     super.initState();
+    _progress.addListener(_onProgress);
     _load();
   }
+
+  @override
+  void dispose() {
+    _progress.removeListener(_onProgress);
+    super.dispose();
+  }
+
+  void _onProgress() => setState(() {});
 
   Future<void> _load() async {
     final progress = await CreditsService.instance.getRewardedProgress();
     if (!mounted) return;
-    setState(() => _progress = progress);
     final ads = AdsProvider.getProvider();
     ads.rewardedDailyCapReached = progress.capReached;
     if (!progress.capReached && ads.canOfferRewardedCredit) {
@@ -62,9 +70,9 @@ class _EarnCreditCardState extends State<EarnCreditCard> {
     analytics.rewardedAdRequested(widget.source);
 
     final earned = await ads.showRewardedForCredit();
-    if (!mounted) return;
 
     if (!earned) {
+      if (!mounted) return;
       if (!ads.canOfferRewardedCredit) {
         analytics.rewardedAdUnavailable('not_allowed');
       } else {
@@ -79,17 +87,15 @@ class _EarnCreditCardState extends State<EarnCreditCard> {
       return;
     }
 
+    // Saved even if the user already left this screen: the ad was watched.
     final progress = await CreditsService.instance.registerRewardedAdWatched();
     analytics.rewardedAdCompleted(
         adsWatched: progress.adsWatched, granted: progress.creditGranted);
     if (progress.capReached) analytics.rewardedCapReached();
     ads.rewardedDailyCapReached = progress.capReached;
     await sub.reloadBalances();
-    if (!mounted) return;
-    setState(() {
-      _progress = progress;
-      _busy = false;
-    });
+    if (mounted) setState(() => _busy = false);
+    if (!messenger.mounted) return;
 
     if (progress.creditGranted) {
       messenger.showSnackBar(const SnackBar(
@@ -109,7 +115,7 @@ class _EarnCreditCardState extends State<EarnCreditCard> {
   Widget build(BuildContext context) {
     // Re-evaluate when Pro status / ad state changes.
     final isPro = context.watch<SubscriptionProvider>().isPro;
-    final progress = _progress;
+    final progress = _progress.value;
     if (isPro || progress == null) return const SizedBox.shrink();
 
     final ads = AdsProvider.getProvider();
