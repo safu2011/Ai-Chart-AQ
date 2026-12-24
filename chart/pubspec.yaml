@@ -1,7 +1,7 @@
 name: chart
 description: "AI-powered financial chart analysis tool for Crypto, Forex, and Stocks."
 publish_to: 'none'
-version: 1.2.3+18
+version: 1.2.4+19
 
 environment:
   sdk: ^3.5.0
